@@ -3,5 +3,12 @@
 *
 !Directory.Build.props
 !src
+!dashboard
+dashboard/node_modules
+dashboard/dist
+dashboard/.angular
+dashboard/e2e
+dashboard/test-results
+dashboard/scripts
 **/bin
 **/obj

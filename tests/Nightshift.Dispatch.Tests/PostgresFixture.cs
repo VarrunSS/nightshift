@@ -19,7 +19,7 @@ public sealed class PostgresFixture : IAsyncLifetime
             return;
         }
 
-        _container = new PostgreSqlBuilder(Image).Build();
+        _container = new PostgreSqlBuilder(Image).WithCommand("-c", "max_connections=400").Build();
         await _container.StartAsync();
     }
 
@@ -100,5 +100,12 @@ public sealed class QueueDb : IAsyncDisposable
     public Task MakeClaimableNowAsync(Guid id) =>
         ExecAsync("UPDATE shifts SET not_before = now() - interval '1 second' WHERE id = @id", ("id", id));
 
-    public ValueTask DisposeAsync() => DataSource.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        await DataSource.DisposeAsync();
+
+        // Every test has its own database, so its pool is never reused: close the idle connections now, or the
+        // hundreds of finished tests would hold a connection each and exhaust the server.
+        NpgsqlConnection.ClearAllPools();
+    }
 }

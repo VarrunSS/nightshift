@@ -33,6 +33,30 @@ public sealed class ApiOptions
     /// </summary>
     public List<string> DashboardAllowedHosts { get; set; } = [];
 
+    /// <summary>
+    /// The built dashboard (Angular's <c>dist/dashboard/browser</c>), served on the dashboard listener only. Empty means no
+    /// pages (the REST API still works). The Api image sets it; it must hold an <c>index.html</c> when set.
+    /// </summary>
+    public string DashboardDir { get; set; } = string.Empty;
+
+    /// <summary>How many dashboard streams (SSE) may be open at once; one more gets 503.</summary>
+    public int MaxStreamClients { get; set; } = 8;
+
+    /// <summary>How often an idle stream gets a comment line, so proxies keep it and a dead client is noticed.</summary>
+    public TimeSpan StreamHeartbeat { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>Changes a stream client may fall behind by before it is dropped (it reconnects and catches up).</summary>
+    public int StreamBufferSize { get; set; } = 64;
+
+    /// <summary>The most changes replayed to a reconnecting client; past that it is told to refetch.</summary>
+    public int StreamReplayLimit { get; set; } = 200;
+
+    /// <summary>A client that does not take a write within this long is disconnected.</summary>
+    public TimeSpan StreamWriteTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>How long the change log (for stream replay) is kept.</summary>
+    public TimeSpan ChangeRetention { get; set; } = TimeSpan.FromDays(1);
+
     public int MaxWebhookBodyBytes { get; set; } = DefaultMaxWebhookBodyBytes;
 
     /// <summary>How long delivery ids are remembered.</summary>

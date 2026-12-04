@@ -175,3 +175,16 @@ Amendment 7 is built, with these differences from how it was first written:
   two published loopback ports. The Api holds no GitHub token, gate key or Docker access.
 - The webhook enqueues only the repo, the issue number and the delivery id. `poller.repos` is the single
   allow-list for the webhook, the poller and the CLI; a repo not on it is refused and logged.
+
+## Amended (2026-12-04, slice 6: the dashboard)
+
+- The dashboard's pages are served by the Api on the dashboard listener only, from a directory it is given.
+  Static files and the SPA fallback skip the bearer token but keep the `Host` check; every `/api/` route keeps
+  the token. This differs from slice 5's rule that every request to that port needs the token: a page has to
+  load before it can ask for one, and the files hold no data.
+- The Api still reads only Postgres. The Dispatcher writes the dashboard's data (scrubbed, capped shift
+  artifacts) after a shift; the Api holds no GitHub token, gate key or Docker access, as before.
+- The stream is fed by `LISTEN/NOTIFY` carrying only a shift id and kind, never text. The token is bearer-only
+  there too (no query string, no cookie), so the browser client uses `fetch`, not `EventSource`.
+- Pages get a CSP that allows only the dashboard's own scripts, styles, images, fonts and connections; API
+  responses keep `default-src 'none'`. Agent text is rendered as text, never markup.

@@ -14,7 +14,7 @@ The slices are in the [v0 plan](docs/superpowers/plans/2026-12-04-nightshift-v0.
 skeleton with its docs and tooling, is done. Slice 1, an agent host that runs Claude in host mode
 on a local clone (`nightshift run-local`), is built and is the first thing that does real work;
 the real-CLI check is still the owner's to run. Slice 5, intake (the repo allow-list, the webhook,
-the poller and the dashboard listener's guard), is built and tested against fakes.
+the poller and the dashboard listener's guard), is built and tested against fakes. Slice 6, the dashboard (REST, the live stream and the Angular pages), is built too.
 
 ## Language
 
@@ -144,7 +144,16 @@ issue's text.
 The Api's two endpoints, on separate ports (8081 and 8080) and separate pipelines. The webhook
 listener serves only `POST /webhook/github`, verified by HMAC, and is the only one that may be
 tunnelled to the internet. The dashboard listener serves the dashboard behind a `Host` check and a
-per-install bearer token.
+per-install bearer token (its static pages need no token, only the `Host` check).
+
+**Dashboard**:
+The Angular app the Api serves on the dashboard listener, with the REST API and the SSE stream behind it. It reads only Postgres. Agent text it shows (transcripts, summaries) is untrusted and rendered as text only.
+
+**Shift artifacts**:
+What the Dispatcher stores about a finished shift for the dashboard: the scrubbed, capped transcript, the summary, the changed files with counts, the verdict and its reasons, and the PR URL.
+
+**Change log**:
+The `shift_changes` table that triggers fill on each shift change. Postgres `NOTIFY` carries only a shift id and a kind from it; the dashboard stream replays from it with `Last-Event-ID`.
 
 **Poller**:
 The fallback intake, a cron-driven loop in the Dispatcher that queues open `nightshift:ready` issues

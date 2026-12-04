@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Nightshift.Api;
+using Nightshift.Api.Dashboard;
 using Nightshift.Api.Webhook;
 using Nightshift.Queue;
 
@@ -177,10 +178,10 @@ internal sealed class ApiWorld : IDisposable
 
     public WebApplicationFactory<ApiApp> Factory => _factory;
 
-    /// <summary>The services that need a real database: the migrations and the pruning timer.</summary>
+    /// <summary>The services that need a real database: the migrations, the pruning timers and the change listener.</summary>
     public static void RemoveDatabaseServices(IServiceCollection services)
     {
-        foreach (var descriptor in services.Where(d => d.ServiceType == typeof(IHostedService) && (d.ImplementationType == typeof(ApiMigrationRunner) || d.ImplementationType == typeof(DeliveryPruner))).ToList())
+        foreach (var descriptor in services.Where(d => d.ServiceType == typeof(IHostedService) && (d.ImplementationType == typeof(ApiMigrationRunner) || d.ImplementationType == typeof(DeliveryPruner) || d.ImplementationType == typeof(ChangeFeedRunner) || d.ImplementationType == typeof(ChangePruner))).ToList())
         {
             services.Remove(descriptor);
         }

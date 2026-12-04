@@ -13,7 +13,7 @@ namespace Nightshift.Queue;
     "Naming",
     "CA1711:Identifiers should not have incorrect suffix",
     Justification = "It is the queue; the name is the one used throughout ADR 0002 and the design.")]
-public sealed class ShiftQueue : IShiftEnqueuer
+public sealed partial class ShiftQueue : IShiftEnqueuer
 {
     /// <summary>The lease a claim or a heartbeat grants.</summary>
     public const int LeaseSeconds = 90;

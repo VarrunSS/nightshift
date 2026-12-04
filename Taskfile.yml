@@ -88,8 +88,12 @@ tasks:
 
   test:
     desc: Run every test, including the ones that need Docker
+    # One test project at a time: run together, each with its own Postgres container and many git
+    # children, they can exhaust memory on a laptop with other apps open and slow to a crawl.
     cmds:
-      - dotnet test Nightshift.slnx
+      - dotnet build Nightshift.slnx
+      - dotnet test tests/Nightshift.Tests --no-build
+      - dotnet test tests/Nightshift.Dispatch.Tests --no-build
       - task: test-agent-host
       - task: test-dashboard
 
@@ -117,6 +121,34 @@ tasks:
     cmds:
       - dotnet format Nightshift.slnx --verify-no-changes
       - task: typecheck-agent-host
+      - task: lint-dashboard
+
+  lint-dashboard:
+    desc: Check the dashboard source rules (no innerHTML and the like), their tests, and the types
+    dir: dashboard
+    cmds:
+      - npm run lint
+
+  install-e2e-browser:
+    desc: Download Chromium for the dashboard browser test (once; the only download the e2e test needs)
+    dir: dashboard
+    cmds:
+      - npx playwright install chromium
+
+  test-e2e:
+    desc: "Browser test of the dashboard (Playwright, Chromium). Needs Docker for Postgres and `npx task install-e2e-browser` once; not part of test or CI"
+    cmds:
+      - task: build-dashboard
+      - dotnet build tests/Nightshift.E2eHost
+      - task: run-e2e
+
+  run-e2e:
+    internal: true
+    # `dir` belongs on the task: Task ignores it on a single command, and Playwright run from the
+    # repo root finds neither its config nor the dashboard's own copy of @playwright/test.
+    dir: dashboard
+    cmds:
+      - npx playwright test
 
   typecheck-agent-host:
     desc: Type-check the agent host without emitting files

@@ -185,7 +185,7 @@ internal sealed class DispatchWorld : IAsyncDisposable
     public async Task<IReadOnlyList<string>> EventKindsAsync(Guid id) => [.. (await Queue.ListEventsAsync(id)).Select(e => e.Kind)];
 
     /// <summary>The script of a workbench that did its job: a real commit on a branch at the base, as a real bundle.</summary>
-    public async Task<SandboxOutcome> ProduceChangesAsync(SandboxRequest request, string? forgedBase = null, bool rateLimited = false)
+    public async Task<SandboxOutcome> ProduceChangesAsync(SandboxRequest request, string? forgedBase = null, bool rateLimited = false, string summary = "added a greeting", string? transcript = null)
     {
         var baseSha = request.Checkout.BaseSha;
         var work = Path.Combine(DataDir, $"agent-{Guid.NewGuid():N}");
@@ -206,18 +206,20 @@ internal sealed class DispatchWorld : IAsyncDisposable
             forgedBase ?? baseSha,
             rateLimited ? null : head,
             rateLimited ? 0 : 1,
-            "added a greeting",
+            summary,
             [new RehearsalAttempt(1, true)],
             rateLimited,
             rateLimited ? DateTimeOffset.UtcNow.AddHours(2).ToString("O") : null,
             "claude-code",
             "subscription");
-        var transcript = $"{{\"type\":\"text\",\"text\":\"my token is {OAuthToken}\"}}\n";
+        transcript ??= $"{{\"type\":\"text\",\"text\":\"my token is {OAuthToken}\"}}\n";
+        var patch = await TestGit.RunAsync(work, "format-patch", "--stdout", "--binary", $"{baseSha}..refs/heads/{branch}");
         return FakeSandbox.WithFiles(
             rateLimited ? 1 : 0,
             (SandboxFiles.ResultJson, JsonSerializer.SerializeToUtf8Bytes(result, ShiftJson.Options)),
             (SandboxFiles.ShiftBundle, await File.ReadAllBytesAsync(bundlePath)),
-            (SandboxFiles.TranscriptJsonl, Encoding.UTF8.GetBytes(transcript)));
+            (SandboxFiles.TranscriptJsonl, Encoding.UTF8.GetBytes(transcript)),
+            (SandboxFiles.ChangesPatch, Encoding.UTF8.GetBytes(patch)));
     }
 
     public static SandboxOutcome ResultOnly(SandboxRequest request, string status, string? reason = null)

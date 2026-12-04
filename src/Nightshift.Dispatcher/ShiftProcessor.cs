@@ -9,6 +9,7 @@ using Nightshift.Dispatcher.Cloning;
 using Nightshift.Dispatcher.Gate;
 using Nightshift.Dispatcher.Readiness;
 using Nightshift.Queue;
+using Nightshift.Queue.Artifacts;
 using Nightshift.Sandbox;
 
 namespace Nightshift.Dispatcher;
@@ -329,6 +330,8 @@ public sealed partial class ShiftProcessor
             return;
         }
 
+        await StoreSummaryAsync(shift, parsed, outcome, scrubber);
+
         if (parsed.RateLimited && parsed.Status != ShiftStatus.Changes)
         {
             await PauseAndRequeueAsync(state, parsed);
@@ -391,6 +394,15 @@ public sealed partial class ShiftProcessor
             return;
         }
 
+        await SaveArtifactsAsync(
+            shift,
+            new ArtifactWrite
+            {
+                Verdict = verdict.Accepted ? "accepted" : "refused",
+                VerdictReasons = [.. verdict.Reasons.Take(ArtifactLimits.Reasons).Select(r => ArtifactText.CleanLine(scrubber.Scrub(r), ArtifactLimits.ReasonChars))],
+                PrUrl = verdict.Accepted ? verdict.PrUrl : null,
+            });
+
         if (verdict.Accepted)
         {
             await EventAsync(shift, "published", new { head_sha = verdict.HeadSha, pr_url = verdict.PrUrl });
@@ -452,17 +464,54 @@ public sealed partial class ShiftProcessor
             return;
         }
 
+        var scrubbed = scrubber.Scrub(Encoding.UTF8.GetString(bytes));
+
+        // The Api reads only the database, so the dashboard's copy is capped; the file on the Dispatcher's volume is whole.
+        var (kept, cut) = ArtifactText.CapTranscript(scrubbed);
+        await SaveArtifactsAsync(
+            shift,
+            new ArtifactWrite { Transcript = kept, TranscriptBytes = bytes.Length, TranscriptTruncated = cut || outcome.Truncated.Contains(SandboxFiles.TranscriptJsonl) });
+
         try
         {
             var directory = Path.Combine(_options.DataDir, "transcripts");
             Directory.CreateDirectory(directory);
             var path = Path.Combine(directory, $"{shift.ShiftId}-attempt{shift.Attempt}.jsonl");
-            await File.WriteAllTextAsync(path, scrubber.Scrub(Encoding.UTF8.GetString(bytes)));
+            await File.WriteAllTextAsync(path, scrubbed);
             await EventAsync(shift, "transcript_stored", new { path, bytes = bytes.Length, truncated = outcome.Truncated.Contains(SandboxFiles.TranscriptJsonl) });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             LogTranscriptFailed(shift.ShiftId, e.GetType().Name);
+        }
+    }
+
+    /// <summary>The agent's summary and the files its patch touched, for the dashboard. Both are untrusted text: scrubbed, cleaned and capped.</summary>
+    private async Task StoreSummaryAsync(Shift shift, ShiftResult parsed, SandboxOutcome outcome, SecretScrubber scrubber)
+    {
+        PatchStats? changes = null;
+        if (outcome.Files.TryGetValue(SandboxFiles.ChangesPatch, out var patch))
+        {
+            changes = PatchStat.Parse(scrubber.Scrub(Encoding.UTF8.GetString(patch)));
+        }
+
+        var summary = parsed.Summary is null ? null : ArtifactText.Clean(scrubber.Scrub(parsed.Summary), ArtifactLimits.SummaryChars);
+        if (summary is not null || changes is not null)
+        {
+            await SaveArtifactsAsync(shift, new ArtifactWrite { Summary = summary, Changes = changes });
+        }
+    }
+
+    private async Task SaveArtifactsAsync(Shift shift, ArtifactWrite write)
+    {
+        try
+        {
+            await _queue.SaveArtifactsAsync(shift.Id, shift.Attempt, write);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            // The dashboard's copy is a convenience; the shift's outcome does not depend on it.
+            LogArtifactsFailed(e, shift.ShiftId);
         }
     }
 
@@ -659,6 +708,9 @@ public sealed partial class ShiftProcessor
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Shift {ShiftId}: the Gatekeeper was not reachable (try {Attempt}): {Error}")]
     private partial void LogGateRetry(string shiftId, int attempt, string error);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Shift {ShiftId}: its artifacts could not be stored for the dashboard")]
+    private partial void LogArtifactsFailed(Exception exception, string shiftId);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Shift {ShiftId}: the transcript could not be stored ({Error})")]
     private partial void LogTranscriptFailed(string shiftId, string error);

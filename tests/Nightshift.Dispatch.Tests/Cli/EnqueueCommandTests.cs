@@ -79,7 +79,7 @@ public sealed class EnqueueCommandTests(PostgresFixture postgres)
     public async Task ItMigratesQueuesAndReportsADuplicate()
     {
         await using var db = await postgres.CreateDatabaseAsync();
-        await db.ExecAsync("DROP TABLE webhook_deliveries; DROP TABLE shift_events; DROP TABLE shifts; DROP TABLE accounts; DROP TABLE repo_caps; DROP TABLE schemaversions");
+        await db.ExecAsync("DROP TABLE webhook_deliveries; DROP TABLE shift_artifacts; DROP TABLE shift_changes; DROP TABLE shift_events; DROP TABLE shifts; DROP TABLE accounts; DROP TABLE repo_caps; DROP TABLE schemaversions");
         string[] args = ["--repo", "Owner/App", "--issue", "5", "--config", ConfigPath()];
 
         var first = await RunAsync(args, db.ConnectionString);

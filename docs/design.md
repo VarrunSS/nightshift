@@ -5,8 +5,9 @@ your own machine** ([What runs today](#what-runs-today-host-mode-slice-1)). **Sl
 Gatekeeper verifies a bundle and opens a draft PR, tested against local bare repos**
 ([The Gatekeeper's checks](#the-gatekeepers-checks)). **Slices 3 and 4 are built: the queue, the
 Dispatcher and the Docker sandbox.** **Slice 5 is built: intake** (a repo allow-list, the webhook, the
-poller and the dashboard listener's guard; [Intake](#intake-slice-5)). **The dashboard's pages are the plan,
-not behaviour (slice 6), and nothing has run against real GitHub.**
+poller and the dashboard listener's guard; [Intake](#intake-slice-5)). **Slice 6 is built: the dashboard**
+(REST, live updates over SSE and the Angular pages; [The dashboard](#the-dashboard-slice-6)). **Nothing has run
+against real GitHub.**
 The design was written down first so it could be reviewed before code existed. Anything not built
 is in [What is not built](#what-is-not-built), with the slice that owns it. For direction see the
 [roadmap](roadmap/README.md); for the reasons behind a choice, the [ADRs](#adrs-and-research).
@@ -26,8 +27,8 @@ Claude subscription and no API key, so the first working path uses their own `cl
 
 ## The flow, end to end
 
-Every box below is built (slices 1 to 5) and tested against fakes and local Docker, except the
-dashboard's pages (slice 6); none of it has run against real GitHub or a real model. Several ways in
+Every box below is built (slices 1 to 6) and tested against fakes and local Docker; none of it has
+run against real GitHub or a real model. Several ways in
 end in one queue row, and from there the Dispatcher checks, clones, launches and hands over the
 result.
 
@@ -39,7 +40,7 @@ flowchart LR
   poll["Dispatcher: poller<br/>(fallback, cron)"]
   cli["CLI: nightshift enqueue<br/>(allow-listed)"]
   q[("Postgres queue<br/>caps: global / repo / account<br/>one active shift per issue")]
-  dash["Angular dashboard (slice 6)<br/>REST + SSE, :8080 behind a token"]
+  dash["Angular dashboard<br/>REST + SSE, :8080 behind a token"]
 
   human --> gh
   gh -- "issues.labeled" --> hook
@@ -261,12 +262,14 @@ Gatekeeper.
 | `ISandbox`, `FakeSandbox`, output archive reader; `HardeningPolicy`, `DockerSandbox`, reaper | `src/Nightshift.Sandbox/` | Docker API access | built (slices 3 and 4) |
 | Dispatcher: readiness, safe clone, Gatekeeper client, shift loop, reaper, Docker wiring | `src/Nightshift.Dispatcher/` | GitHub **read** token, gate key | built (slices 3 and 4), never run against real GitHub |
 | Gatekeeper: verifier, publisher, file verdict store, start-up checks | `src/Nightshift.Gatekeeper/` | GitHub **write** token, gate key | built (slices 2 and 4), not yet run against real GitHub |
-| Api: webhook listener, dashboard listener and its guard (REST and SSE come in slice 6) | `src/Nightshift.Api/` | webhook secret, dashboard token, queue connection; no GitHub token | built (slice 5), never run against real GitHub |
+| Api: webhook listener, dashboard listener, its guard, REST, SSE and the static pages | `src/Nightshift.Api/` | webhook secret, dashboard token, queue connection; no GitHub token | built (slices 5 and 6), never run against real GitHub |
+| Shift artifacts and the change log (migration `0003_dashboard.sql`), dashboard queries | `src/Nightshift.Queue/` | the queue's database access | built (slice 6) |
 | Intake service (the allow-list and the workbench and base a shift gets), delivery-id table | `src/Nightshift.Queue/Intake/`, `WebhookDeliveries.cs` | queue connection | built (slice 5) |
 | Poller (fallback intake) | `src/Nightshift.Dispatcher/Intake/` | GitHub **read** token (the Dispatcher's) | built (slice 5), never run against real GitHub |
 | CLI: `nightshift run-local`, `nightshift enqueue` (and a `doctor` stub) | `src/Nightshift.Cli/` | queue connection | built (slices 1, 3 and 5) |
 | Agent host: prompt, adapter, rehearsal, guard hook | `agent-host/` | model credential | built (slice 1); host mode and sandbox mode (slice 4) |
-| Dashboard | `dashboard/` | nothing | Angular scaffold |
+| Dashboard (Angular), its Playwright test | `dashboard/`, `dashboard/e2e/` | the token, in `sessionStorage`, while a tab is open | built (slice 6) |
+| E2E host (the real Api on a throwaway Postgres, for the Playwright test) | `tests/Nightshift.E2eHost/` | generated values only | built (slice 6) |
 | Workbench image | `images/workbench/` | | built locally by `build.sh` (slice 4), not published |
 | Compose stack, Docker socket proxy, service images | `deploy/`, `images/{dispatcher,gatekeeper,api}/` | | built (slices 4 and 5), run only with placeholder values |
 | Platform config | `nightshift.yml` | credential references | parsed by `PlatformConfig` (slice 3; cron checked and webhook and dashboard credentials added in slice 5) |
@@ -390,6 +393,130 @@ from `.env`). `nightshift enqueue --repo owner/name --issue N [--workbench claud
 reads `NIGHTSHIFT_DB`, applies migrations and queues the issue. It exits 0 when queued, 3 for a
 duplicate and 2 for a setup error.
 
+## The dashboard (slice 6)
+
+The dashboard is an Angular app (`dashboard/`) that the Api serves, plus a JSON API and a server-sent event
+stream, all on the dashboard listener (`127.0.0.1:8080`). It shows the queue and what each shift did, and lets
+the owner enqueue and cancel. It never reads GitHub and never talks to the Dispatcher: **the Api reads only
+Postgres**, so every fact on a page was written to the database first.
+
+### What is stored for it
+
+Migration `0003_dashboard.sql` adds:
+
+- `shift_artifacts` (one row per shift): the transcript, scrubbed with `SecretScrubber` and capped at 512 KiB
+  (the tail is kept, cut on a line boundary, with the original size and a truncated flag kept), the agent's
+  summary (8,000 characters), the changed files with `+`/`-` counts (at most 200), the Gatekeeper's verdict
+  (`accepted` or `refused`), the reasons (scrubbed, at most 20) and the PR URL. The Dispatcher writes it
+  after a shift: the transcript and summary when the output is pulled, the verdict after the gate decides.
+  A later attempt replaces the row; an earlier attempt cannot overwrite a later one.
+- `shift_changes`, an append-only log (shift id, kind, time) that triggers fill on a shift insert, on a
+  change to a shift's state, cancel flag, reason or PR URL (a lease heartbeat is not a change), and on every
+  `shift_events` row. Each trigger also runs `pg_notify('nightshift_changes', ...)` with **only the shift id,
+  the kind and the log id, never any text**. The log exists because not every change writes an event row, and
+  the stream needs one global, ordered number to replay from. The Api prunes it after a day.
+
+The changed-file counts come from parsing `changes.patch` as text (hunk-header counts); git is never run on
+it. They are for display only: the Gatekeeper's own check of the bundle is what decides.
+
+**Agent text is untrusted.** It is stored as text, returned as JSON strings, and the page renders it as text
+only (`{{ }}` binding into a `<pre>`); the source is grepped in `npm run lint` and fails on `innerHTML`,
+`bypassSecurityTrust*`, `DomSanitizer` and similar (see [the source rules](#the-source-rules)). Control
+characters and lone surrogates are stripped before storing.
+
+### REST
+
+All under `/api/v1/`, behind the guard, JSON only, camel-case. Error bodies are fixed text, `{"error": ...}`,
+and never echo input.
+
+| Route | Answer |
+|---|---|
+| `GET shifts?state=&repo=&before=&limit=` | A page of shifts, newest first, with `next` (a cursor, a shift id) when there are more. Keyset paging on `(queued_at, id)`, `limit` 1 to 100 (more is **400**, default 50), `state` is a state name or `active`, an unknown value is 400, an unknown `before` is 400 |
+| `GET shifts/{id}` | The shift, its events (the timeline), and its artifacts (summary, files, verdict, reasons, PR URL). 404 for an unknown or malformed id |
+| `GET shifts/{id}/transcript?from=&limit=` | JSON lines of the stored transcript, whole lines only, a page at a time (`from` is a line number); a line over 16 KiB is cut with a marker |
+| `POST shifts` `{repo, issue}` | Enqueues through `IntakeService` with source `dashboard`. 201 queued, 200 already queued, 403 repo not on the allow-list, 422 unknown workbench, 400 malformed (the body is strict: unknown members and `"3"` for a number are refused) |
+| `POST shifts/{id}/cancel` | 200 cancelled (it was queued), 202 cancel requested (it is running; the Dispatcher stops it), 409 already finished, 404 unknown |
+| `GET workbenches` | Workbench **names** and their agent, auth kind and limits. No credential names, values or references |
+| `GET health` | Always 200 with `status` `ok` or `degraded`: database reachable, migrations applied, queued and active counts, paused accounts, and the Dispatcher's heartbeat age |
+
+The Dispatcher has no heartbeat table, so the heartbeat age is derived from the newest lease on an active
+shift (a lease is renewed every 30 seconds for 90) and is null when nothing is running.
+
+### SSE: `GET /api/v1/stream`
+
+```mermaid
+flowchart LR
+  pg[("Postgres<br/>triggers: shift_changes + pg_notify")]
+  feed["ChangeFeed<br/>one LISTEN connection"]
+  c1["client 1<br/>bounded buffer"]
+  c2["client 2<br/>bounded buffer"]
+  pg -- "id, shift, kind" --> feed --> c1 & c2
+```
+
+- One shared, non-pooled connection runs `LISTEN` and fans notifications out to subscribers. If it drops it
+  reconnects with a pause, and publishes a `resync` event so clients refetch.
+- Each client has a bounded buffer (64). If it is full the client is dropped rather than slowing the others;
+  a write that takes more than 10 seconds also drops it. At most 8 clients; the ninth gets **503** with
+  `Retry-After`.
+- A comment line (`: keepalive`) is sent every 15 seconds so proxies and the client's watchdog see life.
+- Each message is `id: <log id>`, `event: change`, `data: {"shift":"...","kind":"..."}`. On reconnect the
+  browser sends `Last-Event-ID` and the Api replays from the log (up to 200); beyond that, or if the log
+  was pruned, it sends `resync`.
+- The token is **bearer only**: a query-string token is ignored (401), and there is no cookie. A browser's
+  `EventSource` cannot set headers, so the Angular client uses `fetch` and reads the response as a stream
+  (`SseParser` handles chunk boundaries, comments and multi-line data).
+- A message carries no text. The page refetches the shift it names.
+
+### Serving the pages
+
+`Api:DashboardDir` (set to `/app/dashboard` in the image) is the built Angular output. On the **dashboard
+listener only** (the webhook listener never serves it):
+
+- Files and the SPA fallback (`index.html` for a path with no extension) are served **without the token** but
+  **with the Host check**, because a page has to load before it can ask for a token. They hold no data, only
+  the app's code. GET and HEAD only.
+- Every `/api/` route keeps the token. The guard decides by path (`/api` prefix, case-insensitive).
+- Start-up fails if the directory has no `index.html`; with no directory set, no pages are served.
+
+### Token handling and its trade-off
+
+The page asks for the token on a sign-in screen, keeps it in **`sessionStorage`**, adds it from an HTTP
+interceptor as `Authorization: Bearer`, and on a 401 clears it and returns to sign-in. Not `localStorage`
+(it would outlive the tab), and no cookie (a cookie would be sent by the browser to any request to the
+origin, which is what the bearer-only rule avoids).
+
+The trade-off: `sessionStorage` is readable by any script that runs in the page, so an XSS bug would leak the
+token. It is the weakest part of this design. It is accepted because the page has no way to run attacker
+text as markup (text-only rendering, enforced by lint), the CSP below forbids inline script and every
+origin but its own, and the token is one shared secret on a loopback-only listener. It dies with the tab.
+
+### CSP
+
+Pages get `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self';
+font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. API responses keep the strict
+`default-src 'none'` one. The Angular build therefore has no inline script or style: `inlineCritical` is off,
+there are no component styles (Angular would inject `<style>` elements), all styling is in
+`src/styles.scss`, and `index.html` has no `<base>` element (`base-uri 'none'` forbids it; the router is given
+`APP_BASE_HREF` instead). The Playwright test listens for `securitypolicyviolation` and fails on any.
+
+### The source rules
+
+`dashboard/scripts/check-source.mjs` (run by `npm run lint`, `npx task lint` and CI) fails on `innerHTML`,
+`outerHTML`, `insertAdjacentHTML`, `bypassSecurityTrust*`, `DomSanitizer`, `document.write`, `eval`,
+`new Function`, component `styles`/`styleUrl`, `style` attributes, `<style>`, `localStorage`,
+`document.cookie` and `EventSource` in app code. The PR link is rendered only if it is `https://github.com/...`
+with no port or credentials.
+
+### Running it
+
+In the stack the pages are at `http://127.0.0.1:8080/` and the token is `NIGHTSHIFT_DASHBOARD_TOKEN` from
+`.env`. For development, `ng serve` proxies `/api` to the Api on `127.0.0.1:8080` (`proxy.conf.json`, with
+`changeOrigin` so the Host check sees the Api's own host). The browser test is `npx task test-e2e`:
+`tests/Nightshift.E2eHost` starts Postgres in a container and the real Api serving the built pages with
+generated secrets, and Playwright (Chromium) signs in, enqueues a shift, changes its state through the queue
+and sees the row update with no reload, opens the detail, checks that HTML in a transcript shows as text, and
+fails on any CSP violation or console error.
+
 ## Intake (slice 5)
 
 Built and tested with fakes and a real Postgres in Docker; nothing here has seen real GitHub. Three ways
@@ -494,8 +621,8 @@ port on the host's `127.0.0.1` only. Tunnel only the webhook port.
 
 ### The dashboard listener's guard
 
-Slice 6 brings the pages; slice 5 builds the guard and one endpoint, `GET /api/v1/whoami`, which answers
-`{"ok":true}`. Every request to the dashboard port passes, in order:
+Slice 5 built the guard and one endpoint, `GET /api/v1/whoami`, which answers `{"ok":true}`; slice 6 added
+the REST API, the stream and the pages ([The dashboard](#the-dashboard-slice-6)). Every request to the dashboard port passes, in order:
 
 1. `GET`/`HEAD /livez` answers 200 to anyone (compose's healthcheck sends no `Host` and no token). This
    exists on the dashboard port only.
@@ -514,7 +641,7 @@ by the token check, or by routing, depending on whether it carries a token). Eve
 listeners, carries `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
 `Cache-Control: no-store`, `X-Frame-Options: DENY`, `Cross-Origin-Resource-Policy: same-origin` and the
 CSP `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`. Slice 6 loosens
-the CSP for its own pages, to the dashboard's own origin only.
+the CSP for its own pages only, to the dashboard's own origin (see [CSP](#csp)).
 
 ### `nightshift enqueue`
 
@@ -902,7 +1029,7 @@ as in host mode. It refuses `host-login`. The first real GitHub run is still ahe
 
 ## What is not built
 
-Everything except slices 1 to 5 (see [What runs today](#what-runs-today-host-mode-slice-1) and [the Gatekeeper](#the-gatekeepers-checks)). The rows
+Everything except slices 1 to 6 (see [What runs today](#what-runs-today-host-mode-slice-1) and [the Gatekeeper](#the-gatekeepers-checks)). The rows
 are in build order; the slices are in the [v0 plan](superpowers/plans/2026-12-04-nightshift-v0.md).
 
 | Not built | Owner |
@@ -911,12 +1038,19 @@ are in build order; the slices are in the [v0 plan](superpowers/plans/2026-12-04
 | First real GitHub run, in sandbox mode | Slice 4 |
 | Limiting the Gatekeeper's egress to GitHub (its network still has a route to anywhere) | Roadmap |
 | Guard hook installed as managed settings in the workbench image (slice 1 passes it with `--settings`) | Slices 1b and 4 |
-| Dashboard pages, REST and SSE | Slice 6 |
+| Dashboard: authentication beyond one shared token (users, roles, token rotation without a restart), TLS (it is loopback only), editing config or retrying a shift from the page | Roadmap, not scheduled |
 | Evals with held-out tests | Slice 7 |
 | Egress proxy, other agent adapters, Kubernetes, judges | [Roadmap](roadmap/README.md), not scheduled |
 
 ## Not verified
 
+- Slice 6: the dashboard was driven by Playwright in Chromium only, on Windows, against the real Api and
+  Postgres with a fake queue-side driver; no other browser, no screen reader (the pages use landmarks, labels,
+  focus management and a skip link, but were not tested with assistive technology), no real Dispatcher
+  producing the artifacts in the browser test (the Docker tests cover the Dispatcher's writes). The
+  Dispatcher's heartbeat age is an inference from leases. The SSE behaviour through a reverse proxy (buffering)
+  is untested; the Api runs on loopback. The 8-client cap and 64-message buffer are guesses, not tuned.
+  The image build was run but the container's pages were not fetched through compose with a real `.env`.
 - Slice 3: `GitHubIssueReader` has only met canned responses, not live GitHub: whether `lastEditedAt`
   moves on a title edit, and whether the last 20 timeline events are enough on a busy issue (an
   older label event skips the shift as "no recent event"). The token credential helper over real

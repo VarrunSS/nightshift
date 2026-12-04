@@ -11,6 +11,10 @@ public static class QueueMigrator
     // The Dispatcher and the Api both migrate on start, and DbUp does not lock: whoever holds this session lock goes first.
     private const long MigrationLockKey = 0x4E53_4846_4D31; // "NSHFM1"
 
+    /// <summary>The names the embedded migrations are recorded under in <c>schemaversions</c>, in order.</summary>
+    public static IReadOnlyList<string> ScriptNames() =>
+        [.. Assembly.GetExecutingAssembly().GetManifestResourceNames().Where(n => n.EndsWith(".sql", StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
+
     /// <exception cref="InvalidOperationException">A migration failed; the message says which.</exception>
     public static void Migrate(string connectionString, bool createDatabase = false)
     {

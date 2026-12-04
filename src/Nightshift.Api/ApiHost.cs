@@ -29,7 +29,10 @@ public static class ApiHost
             sp.GetRequiredService<IConfiguration>(),
             sp.GetRequiredService<IHostEnvironment>()));
         builder.Services.AddSingleton(sp => NpgsqlDataSource.Create(ApiDatabase.ConnectionString(sp.GetRequiredService<IConfiguration>())));
-        builder.Services.AddSingleton<IShiftEnqueuer>(sp => new ShiftQueue(sp.GetRequiredService<NpgsqlDataSource>()));
+        builder.Services.AddSingleton(sp => new ShiftQueue(sp.GetRequiredService<NpgsqlDataSource>()));
+        builder.Services.AddSingleton<IShiftEnqueuer>(sp => sp.GetRequiredService<ShiftQueue>());
+        builder.Services.AddSingleton<ChangeFeed>();
+        builder.Services.AddSingleton<DashboardPages>();
         builder.Services.AddSingleton<IWebhookDeliveries>(sp => new WebhookDeliveries(sp.GetRequiredService<NpgsqlDataSource>()));
         builder.Services.AddSingleton(sp => new IntakeService(sp.GetRequiredService<PlatformConfig>(), sp.GetRequiredService<IShiftEnqueuer>()));
 
@@ -37,6 +40,8 @@ public static class ApiHost
         builder.Services.AddHostedService<ApiStartupCheck>();
         builder.Services.AddHostedService<ApiMigrationRunner>();
         builder.Services.AddHostedService<DeliveryPruner>();
+        builder.Services.AddHostedService<ChangeFeedRunner>();
+        builder.Services.AddHostedService<ChangePruner>();
 
         builder.WebHost.ConfigureKestrel((context, kestrel) =>
         {
@@ -68,14 +73,17 @@ public static class ApiHost
             http => http.Connection.LocalPort == options.WebhookPort,
             webhook => webhook.Run(WebhookEndpoint.HandleAsync));
 
-        // The dashboard listener: the guard, then the REST endpoints. Slice 6 adds its pages and endpoints here.
+        // The dashboard listener: the guard (Host, then the token for everything under /api/), the REST endpoints, and last the
+        // built Angular app for whatever is not under /api/.
+        var pages = app.Services.GetRequiredService<DashboardPages>();
         app.MapWhen(
             http => http.Connection.LocalPort == options.DashboardPort,
             dashboard =>
             {
                 dashboard.UseMiddleware<DashboardGuard>();
                 dashboard.UseRouting();
-                dashboard.UseEndpoints(endpoints => endpoints.MapGet("/api/v1/whoami", () => Results.Json(new { ok = true })));
+                dashboard.UseEndpoints(DashboardEndpoints.Map);
+                dashboard.Run(pages.HandleAsync);
             });
 
         // Any other local port (a misconfigured proxy, a new listener nobody mapped) gets nothing.
@@ -110,12 +118,28 @@ public sealed partial class ApiStartupCheck(ApiOptions options, PlatformConfig c
             throw new ApiStartupException("Api:BindAddress must be an IP address");
         }
 
+        if (options.DashboardDir.Length > 0 && !File.Exists(Path.Combine(options.DashboardDir, "index.html")))
+        {
+            throw new ApiStartupException("Api:DashboardDir is set but holds no index.html (build the dashboard: npx task build-dashboard)");
+        }
+
+        if (options.MaxStreamClients < 1 || options.StreamBufferSize < 1 || options.StreamReplayLimit < 1
+            || options.StreamHeartbeat <= TimeSpan.Zero || options.StreamWriteTimeout <= TimeSpan.Zero)
+        {
+            throw new ApiStartupException("Api:MaxStreamClients, StreamBufferSize, StreamReplayLimit, StreamHeartbeat and StreamWriteTimeout must be positive");
+        }
+
         if (options.MaxWebhookBodyBytes < 1024)
         {
             throw new ApiStartupException("Api:MaxWebhookBodyBytes must be at least 1024");
         }
 
         LogRepos(log, config.Poller.Repos.Count);
+        if (options.DashboardDir.Length == 0)
+        {
+            LogNoPages(log);
+        }
+
         if (secrets.WebhookSecret is null)
         {
             LogNoWebhookSecret(log);
@@ -133,6 +157,9 @@ public sealed partial class ApiStartupCheck(ApiOptions options, PlatformConfig c
 
     [LoggerMessage(Level = LogLevel.Information, Message = "The Api accepts work for {Repos} allow-listed repo(s)")]
     private static partial void LogRepos(ILogger logger, int repos);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Api:DashboardDir is not set: the dashboard listener serves the REST API and no pages")]
+    private static partial void LogNoPages(ILogger logger);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "NIGHTSHIFT_WEBHOOK_SECRET is not set (Development): the webhook answers 503")]
     private static partial void LogNoWebhookSecret(ILogger logger);

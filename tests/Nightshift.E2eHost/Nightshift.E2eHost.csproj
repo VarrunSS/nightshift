@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- Not a test project: a host the Playwright test in dashboard/e2e starts. It runs the real Api on real Postgres
+       (a Testcontainers container) and lets the test change the queue directly. See docs/design.md, "Dashboard". -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Testcontainers.PostgreSql" Version="4.17.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Nightshift.Core\Nightshift.Core.csproj" />
+    <ProjectReference Include="..\..\src\Nightshift.Queue\Nightshift.Queue.csproj" />
+    <ProjectReference Include="..\..\src\Nightshift.Api\Nightshift.Api.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -60,7 +60,7 @@ public sealed class IntakeQueueTests(PostgresFixture postgres)
     public async Task FourProcessesMigratingTheSameFreshDatabaseAtOnceAllSucceed()
     {
         await using var db = await postgres.CreateDatabaseAsync();
-        await db.ExecAsync("DROP TABLE webhook_deliveries; DROP TABLE shift_events; DROP TABLE shifts; DROP TABLE accounts; DROP TABLE repo_caps; DROP TABLE schemaversions");
+        await db.ExecAsync("DROP TABLE webhook_deliveries; DROP TABLE shift_artifacts; DROP TABLE shift_changes; DROP TABLE shift_events; DROP TABLE shifts; DROP TABLE accounts; DROP TABLE repo_caps; DROP TABLE schemaversions");
 
         var runs = Enumerable.Range(0, 4).Select(_ => Task.Run(() => QueueMigrator.Migrate(db.ConnectionString))).ToList();
 
