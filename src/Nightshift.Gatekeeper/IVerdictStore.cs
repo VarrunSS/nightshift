@@ -10,7 +10,7 @@ public interface IVerdictStore
     Task SaveAsync(string shiftId, int attempt, GateOutcome outcome, CancellationToken cancellationToken);
 }
 
-/// <summary>Process-memory store. Slice 3 replaces it with Postgres.</summary>
+/// <summary>Process-memory store, for tests and for a Development run with no <c>Gatekeeper:DataDir</c>. <see cref="FileVerdictStore"/> is the durable one.</summary>
 public sealed class InMemoryVerdictStore : IVerdictStore
 {
     private readonly ConcurrentDictionary<(string, int), GateOutcome> _outcomes = new();

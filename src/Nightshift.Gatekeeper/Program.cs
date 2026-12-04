@@ -17,6 +17,14 @@ builder.Services
     {
         options.GateKey = config["NIGHTSHIFT_GATE_KEY"] ?? options.GateKey;
         options.WriteToken = config["NIGHTSHIFT_GITHUB_WRITE_TOKEN"] ?? options.WriteToken;
+        // A flat list for the compose stack, which cannot easily set an indexed array: "owner/name,owner/other".
+        foreach (var repo in (config["NIGHTSHIFT_ALLOWED_REPOS"] ?? string.Empty).Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!options.IsRepoAllowed(repo))
+            {
+                options.AllowedRepos.Add(repo);
+            }
+        }
     })
     .Validate(options => !string.IsNullOrWhiteSpace(options.GateKey), "NIGHTSHIFT_GATE_KEY is not set; the Gatekeeper will not start without its key")
     .Validate(options => options.MaxBundleBytes > 0 && options.MaxResultBytes > 0, "the size limits must be positive")
@@ -30,7 +38,15 @@ builder.Services.AddSingleton(sp => sp.GetRequiredService<IOptions<GatekeeperOpt
 builder.Services.AddSingleton<SafeGit>();
 builder.Services.AddSingleton<IRemoteUrls, ConfiguredRemoteUrls>();
 builder.Services.AddSingleton<ISecretScanner, GitleaksScanner>();
-builder.Services.AddSingleton<IVerdictStore, InMemoryVerdictStore>();
+builder.Services.AddSingleton<IGitleaksProbe, ProcessGitleaksProbe>();
+builder.Services.AddHostedService<GatekeeperStartupCheck>();
+builder.Services.AddSingleton<IVerdictStore>(sp =>
+{
+    var dataDir = sp.GetRequiredService<GatekeeperOptions>().DataDir;
+    return string.IsNullOrWhiteSpace(dataDir)
+        ? new InMemoryVerdictStore()
+        : new FileVerdictStore(Path.Combine(dataDir, "verdicts"));
+});
 builder.Services.AddSingleton<IPullRequests>(sp =>
 {
     var token = sp.GetRequiredService<GatekeeperOptions>().WriteToken;

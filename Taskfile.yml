@@ -121,3 +121,28 @@ tasks:
     dir: agent-host
     cmds:
       - npm run typecheck
+
+  stack-build:
+    desc: Build the Gatekeeper, Dispatcher and Api images (nightshift-<name>:local). Needs Docker; no secrets
+    cmds:
+      - docker build -f images/gatekeeper/Dockerfile -t nightshift-gatekeeper:local .
+      - docker build -f images/dispatcher/Dockerfile -t nightshift-dispatcher:local .
+      - docker build -f images/api/Dockerfile -t nightshift-api:local .
+
+  stack-up:
+    desc: Start the stack (Postgres, Docker proxy, Dispatcher, Gatekeeper, Api) from deploy/compose.yaml; secrets come from .env
+    preconditions:
+      - sh: test -f .env
+        msg: create .env first (copy .env.example and fill it in; see README, "Run the stack")
+    cmds:
+      - docker compose -f deploy/compose.yaml --env-file .env up -d --wait
+
+  stack-down:
+    desc: Stop and remove the stack's containers and networks (the pgdata, dispatcher-data and gatekeeper-data volumes are kept)
+    cmds:
+      - docker compose -p nightshift down
+
+  stack-check:
+    desc: Check deploy/compose.yaml and the images/ Dockerfiles keep the trust-boundary rules (needs `docker compose`, not a running daemon)
+    cmds:
+      - dotnet test tests/Nightshift.Tests --filter "FullyQualifiedName~ComposeTopologyTests|FullyQualifiedName~ImageFileTests"

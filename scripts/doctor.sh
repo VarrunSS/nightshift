@@ -6,7 +6,8 @@
 # usage: bash scripts/doctor.sh   (or `npx task doctor`)
 #
 # FAIL means `task build` or `task test` cannot work. WARN means something optional is missing:
-# Docker is needed only for the Docker-backed tests and the workbench (not built yet), and gh and
+# Docker (and its compose plugin) is needed only for the Docker-backed tests, the workbench and the
+# stack (`task stack-up`, `task stack-check`), and gh and
 # gitleaks only for opening PRs and scanning for secrets.
 #
 # To add a check, write a check_* function that calls ok, warn, fail or skip for each thing it
@@ -86,6 +87,18 @@ check_docker() {
   fi
 }
 
+# The stack (deploy/compose.yaml) and its topology test need the compose plugin; the plugin does not need the daemon to be up.
+check_compose() {
+  local v
+  if ! has docker; then
+    warn "docker compose: docker is not installed (needed by `task stack-up` and `task stack-check`; install Docker Desktop)"
+  elif ! v="$(limited docker compose version --short 2>/dev/null)"; then
+    warn "docker compose: plugin not available (needed by `task stack-up` and `task stack-check`; update Docker Desktop or install the compose plugin)"
+  else
+    ok "docker compose: $v"
+  fi
+}
+
 check_gh() {
   if ! has gh; then
     warn "gh: not installed (needed to work with issues and PRs: https://cli.github.com)"
@@ -111,6 +124,7 @@ CHECKS=(
   check_git
   check_root_modules
   check_docker
+  check_compose
   check_gh
   check_gitleaks
 )

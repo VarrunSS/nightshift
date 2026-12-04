@@ -29,6 +29,12 @@ public sealed class GatekeeperOptions
     /// <summary>The <c>gitleaks</c> executable (a name on PATH or a full path).</summary>
     public string GitleaksPath { get; set; } = "gitleaks";
 
+    /// <summary>The oldest gitleaks the Gatekeeper will start with. Compose builds the image with exactly this version.</summary>
+    public string MinGitleaksVersion { get; set; } = "8.30.1";
+
+    /// <summary>Where the durable verdict store keeps its files. Unset means verdicts live in memory and are lost on restart.</summary>
+    public string? DataDir { get; set; }
+
     /// <summary>The pinned scanner config. Defaults to <c>gitleaks.toml</c> next to the binaries.</summary>
     public string? GitleaksConfigPath { get; set; }
 

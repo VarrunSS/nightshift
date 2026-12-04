@@ -1,0 +1,208 @@
+# The Nightshift stack: Postgres (the queue), a Docker socket proxy, the Dispatcher, the Gatekeeper
+# and the Api. Start it with `npx task stack-up`; see the README for what is real and what is not.
+#
+#   docker compose -f deploy/compose.yaml --env-file .env up -d --wait
+#
+# What this file guarantees (and `npx task stack-check` tests, so a later edit cannot quietly undo it):
+#   - Only `docker-proxy` mounts the Docker socket. Everything that needs Docker reaches it over the
+#     internal `docker` network, through an allow-list of API calls.
+#   - The Gatekeeper, which holds the GitHub write token, is on `gate` and `gatekeeper-egress` only: no
+#     route to the queue, the Docker proxy or the Dispatcher's egress, and no published port.
+#   - No service publishes a port on anything but 127.0.0.1.
+#   - Images are pinned by digest or built from images/. Secrets come only from the environment of
+#     `docker compose` (the gitignored .env, or your shell); none is written here.
+#
+# Compose paths are relative to this file.
+name: nightshift
+
+x-hardened: &hardened
+  # The floor for every service we build (ADR 0003, "hardening floor"). A read-only root with a small
+  # memory-backed /tmp; anything that must persist is a named volume.
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:rw,nosuid,size=128m"]
+  restart: unless-stopped
+  init: true
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+networks:
+  # Postgres, the Dispatcher and the Api. Not `internal`, because the Api publishes a port and Docker
+  # cannot publish from a network that is internal.
+  queue: {}
+  # The Dispatcher to the Docker socket proxy and nothing else. No route out.
+  docker:
+    internal: true
+  # The Dispatcher to the Gatekeeper, authenticated with NIGHTSHIFT_GATE_KEY. No route out.
+  gate:
+    internal: true
+  # The Dispatcher's own way out, to clone from GitHub and to read issues.
+  egress: {}
+  # The Gatekeeper's own way out, to push and to open the draft PR. A separate network, so the
+  # Dispatcher and the Gatekeeper cannot reach each other over it.
+  gatekeeper-egress: {}
+
+volumes:
+  pgdata: {}
+  dispatcher-data: {}
+  gatekeeper-data: {}
+
+services:
+  postgres:
+    # Postgres 17, the index digest from `docker buildx imagetools inspect postgres:17`.
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    # The image starts as root only to fix ownership of an empty data directory; the volume is created
+    # owned by the postgres user, so it can start as that user with no capabilities at all.
+    user: "999:999"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,nosuid,size=64m", "/var/run/postgresql:rw,nosuid,size=1m,uid=999,gid=999,mode=0755"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (copy .env.example)}
+      POSTGRES_DB: nightshift
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [queue]
+    mem_limit: 512m
+    pids_limit: 200
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d nightshift"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  docker-proxy:
+    # wollomatic/socket-proxy 1.x: a small static proxy that allows a request only if its method and path
+    # match a regex below. The index digest from `docker buildx imagetools inspect wollomatic/socket-proxy:1`.
+    image: wollomatic/socket-proxy:1@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    # The only service with the Docker socket. The socket is root-owned (mode 660) on Docker Desktop and
+    # on most Linux hosts, so the proxy runs as root, but with every capability dropped, a read-only root
+    # and no way to gain privilege. The mount is read-only as hygiene: that does not stop API calls
+    # through the socket, the allow-list below does.
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        read_only: true
+    networks: [docker]
+    mem_limit: 64m
+    pids_limit: 50
+    # Everything not listed is refused with 403, and so are bind mounts (no -allowbindmountfrom).
+    # Allowed: container create / start / stop / kill / restart / wait / logs / inspect / remove / archive
+    # (get, stat, put); image inspect (no pull, no build, no list); network and volume create / inspect /
+    # list / remove; connect and disconnect; the version handshake. Refused by omission: exec, attach,
+    # commit, build, image pull and push, swarm, secrets, configs, services, plugins, system, events.
+    # Only the Dispatcher may connect (`-allowfrom`).
+    command:
+      - -allowfrom=dispatcher
+      - -listenip=0.0.0.0
+      - -proxyport=2375
+      - -allowhealthcheck
+      - -allowbindmountfrom=/nonexistent/nightshift-no-bind-mounts
+      - -loglevel=INFO
+      - -allowGET=^(/v[0-9.]+)?/(_ping|version|containers/json|containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/(json|logs|archive)|images/([a-zA-Z0-9][a-zA-Z0-9_.:@-]*/)*[a-zA-Z0-9][a-zA-Z0-9_.:@-]*/json|networks(/[a-zA-Z0-9][a-zA-Z0-9_.-]*)?|volumes(/[a-zA-Z0-9][a-zA-Z0-9_.-]*)?)\z
+      - -allowHEAD=^(/v[0-9.]+)?/(_ping|containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/archive)\z
+      - -allowPOST=^(/v[0-9.]+)?/(containers/create|containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/(start|stop|kill|restart|wait)|networks/create|networks/[a-zA-Z0-9][a-zA-Z0-9_.-]*/(connect|disconnect)|volumes/create)\z
+      - -allowPUT=^(/v[0-9.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/archive\z
+      - -allowDELETE=^(/v[0-9.]+)?/(containers|networks|volumes)/[a-zA-Z0-9][a-zA-Z0-9_.-]*\z
+    healthcheck:
+      test: ["CMD", "/healthcheck"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  dispatcher:
+    <<: *hardened
+    build:
+      context: ..
+      dockerfile: images/dispatcher/Dockerfile
+    image: nightshift-dispatcher:local
+    # Holds the GitHub READ token and the model credential (handed to a workbench by name). Not the write token.
+    environment:
+      DOCKER_HOST: tcp://docker-proxy:2375
+      NIGHTSHIFT_DB: Host=postgres;Port=5432;Database=nightshift;Username=postgres;Password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      Dispatcher__GatekeeperUrl: http://gatekeeper:7171/
+      NIGHTSHIFT_GATE_KEY: ${NIGHTSHIFT_GATE_KEY:?set NIGHTSHIFT_GATE_KEY in .env}
+      NIGHTSHIFT_GITHUB_READ_TOKEN: ${NIGHTSHIFT_GITHUB_READ_TOKEN:?set NIGHTSHIFT_GITHUB_READ_TOKEN in .env}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+    volumes:
+      - type: bind
+        source: ../nightshift.yml
+        target: /etc/nightshift/nightshift.yml
+        read_only: true
+      - dispatcher-data:/data
+    networks: [queue, docker, gate, egress]
+    mem_limit: 512m
+    pids_limit: 256
+    # Exits with an error when Docker or a workbench profile fails its start-up checks; not restarted forever.
+    restart: on-failure:3
+    depends_on:
+      postgres: { condition: service_healthy }
+      docker-proxy: { condition: service_healthy }
+      gatekeeper: { condition: service_healthy }
+
+  gatekeeper:
+    <<: *hardened
+    build:
+      context: ..
+      dockerfile: images/gatekeeper/Dockerfile
+    image: nightshift-gatekeeper:local
+    # Holds the GitHub WRITE token and nothing else: no Docker, no queue, no read token, no model credential.
+    # It listens on 0.0.0.0:7171 inside its container, reachable only over `gate`; no port is published.
+    environment:
+      NIGHTSHIFT_GATE_KEY: ${NIGHTSHIFT_GATE_KEY:?set NIGHTSHIFT_GATE_KEY in .env}
+      NIGHTSHIFT_GITHUB_WRITE_TOKEN: ${NIGHTSHIFT_GITHUB_WRITE_TOKEN:?set NIGHTSHIFT_GITHUB_WRITE_TOKEN in .env}
+      # The repos it may ever publish to, as owner/name separated by commas. Nothing else is accepted.
+      NIGHTSHIFT_ALLOWED_REPOS: ${NIGHTSHIFT_ALLOWED_REPOS:?set NIGHTSHIFT_ALLOWED_REPOS in .env (owner/name, comma separated)}
+      ASPNETCORE_ENVIRONMENT: Production
+    volumes:
+      - gatekeeper-data:/data
+    networks: [gate, gatekeeper-egress]
+    expose: ["7171"]
+    mem_limit: 1g
+    pids_limit: 256
+    healthcheck:
+      # No curl in the image: bash's /dev/tcp makes the request.
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/127.0.0.1/7171 && printf 'GET /livez HTTP/1.0\r\n\r\n' >&3 && head -n1 <&3 | grep -q ' 200 '
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  api:
+    <<: *hardened
+    build:
+      context: ..
+      dockerfile: images/api/Dockerfile
+    image: nightshift-api:local
+    # A placeholder (it answers /livez). On `queue` only for now; the webhook and dashboard listeners come with its slice.
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks: [queue]
+    mem_limit: 256m
+    pids_limit: 128
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /livez HTTP/1.0\r\n\r\n' >&3 && head -n1 <&3 | grep -q ' 200 '
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

@@ -254,15 +254,15 @@ Gatekeeper.
 |---|---|---|---|
 | Repo contract parser, `ShiftInput`/`ShiftResult`, issue file, shift id, git runner | `src/Nightshift.Core/` | nothing | built (slice 1) |
 | Queue: migrations, claims, caps, leases, events | `src/Nightshift.Queue/` | the queue's database access | built (slice 3) |
-| `ISandbox`, `FakeSandbox`, output archive reader; Docker backend | `src/Nightshift.Sandbox/` | Docker API access | abstraction built (slice 3); Docker backend slice 4 |
-| Dispatcher: readiness, safe clone, Gatekeeper client, shift loop, reaper | `src/Nightshift.Dispatcher/` | GitHub **read** token, gate key | built (slice 3), not runnable until slice 4 |
-| Gatekeeper | `src/Nightshift.Gatekeeper/` | GitHub **write** token, gate key | built (slice 2), not yet run against real GitHub |
+| `ISandbox`, `FakeSandbox`, output archive reader; `HardeningPolicy`, `DockerSandbox`, reaper | `src/Nightshift.Sandbox/` | Docker API access | built (slices 3 and 4) |
+| Dispatcher: readiness, safe clone, Gatekeeper client, shift loop, reaper, Docker wiring | `src/Nightshift.Dispatcher/` | GitHub **read** token, gate key | built (slices 3 and 4), never run against real GitHub |
+| Gatekeeper: verifier, publisher, file verdict store, start-up checks | `src/Nightshift.Gatekeeper/` | GitHub **write** token, gate key | built (slices 2 and 4), not yet run against real GitHub |
 | Api: webhook, REST, SSE | `src/Nightshift.Api/` | webhook secret | placeholder |
 | CLI: `nightshift run-local`, `nightshift enqueue` (and a `doctor` stub) | `src/Nightshift.Cli/` | queue connection | built (slices 1 and 3) |
-| Agent host: prompt, adapter, rehearsal, guard hook | `agent-host/` | model credential | built (slice 1), host mode only |
+| Agent host: prompt, adapter, rehearsal, guard hook | `agent-host/` | model credential | built (slice 1); host mode and sandbox mode (slice 4) |
 | Dashboard | `dashboard/` | nothing | Angular scaffold |
-| Workbench image | `images/workbench/` | | spike built (slice 1b), not published |
-| Compose stack | `deploy/` | | planned |
+| Workbench image | `images/workbench/` | | built locally by `build.sh` (slice 4), not published |
+| Compose stack, Docker socket proxy, service images | `deploy/`, `images/{dispatcher,gatekeeper,api}/` | | built (slice 4), run only with placeholder values |
 | Platform config | `nightshift.yml` | credential references | parsed by `PlatformConfig` (slice 3) |
 | Repo contract (this repo's own) | `.nightshift.yml` | | written; parsed by `RepoContract` |
 
@@ -320,10 +320,9 @@ needs your login.
 
 ## The queue and the Dispatcher (slice 3)
 
-Built, and tested against a real Postgres in Docker, but never run as a process: there is no sandbox
-backend until slice 4, so `Nightshift.Dispatcher` refuses to start outside the `Testing` environment
-("no sandbox backend configured"). The end-to-end tests drive the Dispatcher directly with a
-`FakeSandbox`.
+Built, and tested against a real Postgres in Docker. Slice 3 had no sandbox backend, so its
+end-to-end tests drive the Dispatcher with a `FakeSandbox`; slice 4 added the Docker backend (see
+[The Docker sandbox](#the-docker-sandbox-slice-4)), and `Dispatcher:Sandbox` now defaults to `docker`.
 
 **Platform config.** `nightshift.yml` is parsed strictly by `Nightshift.Core.Config.PlatformConfig`:
 unknown keys are refused, every problem is reported at once, sizes are `KiB`/`MiB`/`GiB` only and
@@ -331,7 +330,7 @@ durations look like `90s`, `20m`, `336h`. `credentials` is a flat `NAME: referen
 may list only names from that map, and never `NIGHTSHIFT_GITHUB_READ_TOKEN`,
 `NIGHTSHIFT_GITHUB_WRITE_TOKEN` or `NIGHTSHIFT_GATE_KEY`. An image must be pinned by digest; a
 `<placeholder>` loads but marks the workbench unusable, and a shift on it fails with that reason (the
-`claude` workbench is a placeholder until slice 4 publishes the image).
+`claude` workbench is a placeholder until the owner runs `images/workbench/build.sh` and pins the ref it prints).
 
 **Credential references.** `env:NAME`, `file:/path` (one trailing newline trimmed, over 64 KiB
 refused) and `user-secrets:KEY`. Errors name the reference, never a value, and an invalid reference
@@ -465,7 +464,7 @@ a missing or wrong key is a bare 401, and the service will not start without the
 a 200: it is the Gatekeeper's answer, not an error. A 413 means a part was too large, and a 503
 means something outside the bundle failed (the remote could not be cloned, say), nothing was stored
 and the caller may retry. The outcome is stored per `(shift_id, attempt)`, so a retried request
-gets the same answer; the store is in memory until slice 3.
+gets the same answer; the store is a file per verdict (below).
 
 **How the Dispatcher will call it (slice 3).** After the container stops, the Dispatcher extracts
 `shift.bundle` and `result.json` (regular files, size caps), and sends one `POST /v1/publish` over
@@ -473,31 +472,293 @@ the `gate` network with the key and the metadata from its database, never from `
 `accepted` it records the PR URL; on `refused` it records the reasons and does not retry the same
 attempt; on 503 it retries with the same attempt. The Dispatcher needs no GitHub write access.
 
-**Not built yet:** the Postgres verdict store (slice 3), the Dispatcher client, the compose
-service and `gate` network (slice 4), and any run against real GitHub.
+### The verdict store
+
+`IVerdictStore` keeps the outcome per `(shift, attempt)` so a retried request, or the Dispatcher's
+reaper asking `GET /v1/verdict/{shift}/{attempt}`, gets the answer already given.
+
+- `FileVerdictStore` keeps one JSON file per key, `{shift-id}_{attempt}.json`, under
+  `<Gatekeeper:DataDir>/verdicts`. In the stack that is the `gatekeeper-data` volume.
+- The file name is built only from a shift id that matches `^[a-z0-9-]{1,64}\z` and an attempt of at
+  least 1; anything else throws before a path exists. An id has no dot, underscore or separator, so the
+  name is unambiguous, cannot escape the directory, and is never a Windows device name. The resolved
+  path is also checked to be directly inside the store directory.
+- A write goes to a temporary file in the same directory, is flushed to disk, and is moved into place
+  with `File.Move(overwrite: false)`. A reader sees all of a verdict or none, and two writers cannot
+  both win. **The first write wins**: a later save for the same key leaves the stored verdict alone.
+- A file that is empty, is not JSON, or is not a verdict (an unknown verdict value, missing reasons)
+  throws `VerdictStoreCorruptException`. It is never read as "none", because "none" would let the shift
+  be verified and published a second time. A save does not replace a corrupt file either; an operator
+  deals with it.
+- `GatekeeperService` does not touch the store for a request whose shift id or attempt cannot be a key.
+  The verifier refuses such a request as before (it is not a shift), and nothing is saved.
+- The registration uses `FileVerdictStore` when `Gatekeeper:DataDir` is set and `InMemoryVerdictStore`
+  when it is not (tests, a Development run). The start-up check warns when it is not set.
+
+### Start-up checks
+
+`GatekeeperStartupCheck` runs before the service accepts requests. Outside Development a failed check
+stops it with every problem listed; in Development each is a warning.
+
+- `gitleaks` must run and be at least `Gatekeeper:MinGitleaksVersion` (`8.30.1`).
+- The pinned `gitleaks.toml` must exist.
+- The write token must be set. (The options validation also refuses this outside Development.)
+- The verdict store must be readable (a read of a key that cannot exist).
+- It logs the allow-listed repos by name (count and list) and logs no token or key. An empty allow-list
+  is logged as "every publish will be refused".
+
+`NIGHTSHIFT_ALLOWED_REPOS` (comma, space or semicolon separated `owner/name`) adds to
+`Gatekeeper:AllowedRepos`, because compose cannot set an indexed array conveniently. The compose file
+requires it.
+
+**Not built yet:** any run against real GitHub.
+
+## The Docker sandbox (slice 4)
+
+Built and tested against Docker Desktop (Linux containers). [ADR 0005](adr/0005-host-mode-and-sandbox-mode.md)
+decides the mode; this is how the backend works. Nothing here has run a real model or touched GitHub:
+the end-to-end test runs the real workbench image with a fake agent.
+
+**Pieces.**
+
+- `HardeningPolicy` (`Nightshift.Sandbox/Docker`) judges the *final* create request and returns every
+  violation, not the first. It runs on every container, volume and network create, and once per
+  workbench at start (`HardeningProbe`), so a profile that breaks the floor stops the Dispatcher
+  before its first shift.
+- `WorkbenchContainer` builds the requests. It decides nothing about what is allowed.
+- `DockerSandbox : ISandbox` runs one shift. It uses the maintained fork `Docker.DotNet.Enhanced`
+  4.6.0 (the original `Docker.DotNet` has had no release since 2023), and reaches Docker through
+  `DOCKER_HOST` (default: the named pipe on Windows, `/var/run/docker.sock` elsewhere; the compose
+  stack uses `tcp://docker-proxy:2375`).
+- `DockerReaper` removes `nightshift.managed=true` containers and volumes older than twice the longest
+  workbench timeout plus an hour. The Dispatcher runs it once at start and every 5 minutes.
+- The Dispatcher config key `Dispatcher:Sandbox` is `docker` (the default) or `fake`. `fake` is accepted
+  only in the `Testing` environment; anywhere else it stops the start. If Docker does not answer at
+  start, the Dispatcher prints `cannot start: ...` with the endpoint and exits with code 2.
+
+**One shift.** The container is named `nightshift-<shift>-a<attempt>`. A second call for the same
+name joins the run already in progress (a keyed map of lazy runs, not a global lock); a leftover
+container with the right labels is adopted, a leftover one in a dead state is removed and recreated.
+The steps:
+
+1. Ensure the network `nightshift-wb-<workbench>` (`Internal` is the profile's `internal`) and two
+   labelled volumes, `nightshift-in-<shift>-a<attempt>` and `nightshift-out-...`.
+2. Upload `input.json` and the Dispatcher's bare clone into the input volume, as a tar through
+   Docker's archive API. Nothing is ever bind-mounted. Only regular files and directories go in; a
+   link or device is skipped, and the clone's top-level `hooks/` is left out. Everything is owned by
+   20001:20001 and is not group- or world-writable.
+3. Create and start the workbench, with the input volume read-only at `/etc/nightshift` and the output
+   volume at `/out`. The environment is `NIGHTSHIFT_MODE=sandbox`, `NIGHTSHIFT_INPUT`,
+   `NIGHTSHIFT_OUTPUT`, `NIGHTSHIFT_WORKDIR`, `HOME`, and that workbench's resolved credentials,
+   nothing else. The Dispatcher's own environment (the read token, the gate key) is never passed on.
+4. Wait up to the profile timeout (then kill: `TimedOut`), or until cancelled; read the exit code and
+   whether it was OOM-killed.
+5. Read `/out` back through the archive API into `OutputArchiveReader` (which refuses an archive that
+   holds a link or other odd entry) and a capped tail of the logs.
+6. Remove the container and both volumes on every exit path, with their own token and a timeout, so a
+   cancelled shift still cleans up.
+
+**Why a loader container.** Docker refuses an archive upload into a read-only mount, and the input
+mount must be read-only while the agent runs. So a never-started *loader* container (no network,
+nothing run in it) mounts both volumes writable, receives the uploads and is removed before the real
+container is created. The upload also hands the `/out` mount point to uid 20001: an image that has no
+`/out` (busybox) would otherwise give the agent a root-owned directory it cannot write to.
+
+**The floor.** What `HardeningPolicy` requires of every workbench container:
+
+- image pinned by `@sha256:`; numeric non-root `uid:gid` (20001:20001)
+- `CapDrop: ALL`, no `CapAdd`, not privileged; `no-new-privileges` as the only security option (an
+  optional `runsc` runtime is the one allowed runtime)
+- read-only root filesystem
+- tmpfs at exactly `/tmp` (`noexec,nosuid,nodev`, sized) and `/workspace`
+  (`exec,nosuid,nodev`, sized, owned by the user)
+- volumes only: `nightshift-` named volumes at `/etc/nightshift` (read-only) and `/out`; no binds,
+  `VolumesFrom`, volume driver options or subpaths
+- no devices, sysctls, extra groups, published ports, stdin or tty; no host, shared or container
+  pid/ipc/uts/userns/cgroup namespaces
+- memory set, swap equal to memory, CPU and pids limits set
+- no auto-remove and no restart policy; log driver `json-file` or `local`
+- exactly one network, `nightshift-wb-<workbench>`; no DNS or extra-hosts overrides
+- labels `nightshift.managed=true`, `nightshift.shift`, `nightshift.workbench`
+- no environment value that mentions `docker.sock` or `DOCKER_HOST`
+
+**`/workspace` is `exec`, and why.** git runs a repo's hooks from the checkout, and the rehearsal's
+pre-push hook is how the platform runs the repo's own checks. On a `noexec` workspace git silently
+skips the hook (the rehearsal fails closed on that, slice 1b), and the repo's setup command and test
+runners could not run either. The cost: an agent can write a program into `/workspace` and run it. It
+can do that as the same uid, with no capabilities and the same limits, so it gains little, but it is a
+real weakening, kept on purpose and listed below. `/tmp` stays `noexec`.
+
+**Docker socket proxy.** The compose stack puts a filtering proxy between the Dispatcher and the
+daemon; the Dispatcher never gets the raw socket. The backend needs only these calls, so the proxy
+can allow nothing else: containers create, start, kill, wait, inspect, logs, list, delete, and
+archive GET and PUT; volumes create, list, inspect, delete; networks create and inspect; `_ping`.
+It deliberately avoids `/info`, never pulls (an image that is not on the host is an error that says
+so) and never calls exec or attach.
+
+### Exposure results
+
+The exposure test ([docs/research/exposure.md](research/exposure.md)) runs, for each workbench in the real
+`nightshift.yml`, a probe image with every other setting kept (limits, network, credentials,
+hardening), with fake secrets planted in the Dispatcher's environment and a decoy server on a separate
+Docker network. It lists the environment of every process, credential-looking files, mounts, the
+default route and whether the decoy, the Docker socket paths and `host.docker.internal:2375` can be
+reached. Results on Docker Desktop 29.8.2:
+
+- Not found, on any workbench: a Dispatcher secret (read token, write token, gate key) in the
+  environment or anywhere in the output; a Docker socket; a `DOCKER_HOST`; a credential file; a mount
+  other than the expected ones; a writable root; a writable input mount; the decoy network;
+  `host.docker.internal:2375`; an executable `/tmp`.
+- Known gaps, each with a reason in `KnownGaps` (a new finding fails the test, and so does a gap that
+  has gone):
+  - `claude`: the model credential is in the agent's environment. The CLI reads it from there.
+  - `claude`: a default route exists, because `internal: false`. The agent needs the model API and
+    package registries, so a compromised agent can send the credential out (ADR 0003). The smoke
+    workbench (`internal: true`) has no route.
+  - both: `/workspace` is `exec` (above).
+  - both: `/out` is `exec`. A named volume cannot take `noexec`; it holds only result files, and
+    `/workspace` already runs programs, so this adds nothing.
+
+## The deploy stack (slice 4)
+
+`docker compose -f deploy/compose.yaml --env-file .env up -d --wait` (`npx task stack-up`) runs five
+services under the project name `nightshift`:
+
+| Service | Image | Job |
+|---|---|---|
+| `postgres` | `postgres:17`, pinned by digest | The queue. Data on the `pgdata` volume. Healthcheck `pg_isready`. Not published |
+| `docker-proxy` | `wollomatic/socket-proxy:1`, pinned by digest | The only service with `/var/run/docker.sock`. Lets the Dispatcher make an allow-listed set of Docker API calls and nothing else |
+| `dispatcher` | built from `images/dispatcher/` | Claims shifts, clones, runs the workbench through the proxy, hands the result to the Gatekeeper. Has git, no Docker CLI |
+| `gatekeeper` | built from `images/gatekeeper/` | Verifies the bundle and opens the draft PR. Has git and gitleaks. Listens on `0.0.0.0:7171` inside its container and publishes no port |
+| `api` | built from `images/api/` | A placeholder that answers `/livez`. Published on `127.0.0.1:8080` |
+
+Every service we build runs with a read-only root, `cap_drop: [ALL]`, `no-new-privileges`, a
+memory-backed `/tmp`, memory and pids limits and a numeric non-root user (the Dispatcher's clones and
+the Gatekeeper's scratch space are on their data volumes, not in memory). Postgres runs as uid 999
+with the same floor (its data volume is created owned by that user, so it does not need to start as
+root). The proxy runs as uid 0, because the socket is root-owned (mode 660) on Docker Desktop, but
+with no capabilities, so root has no extra power over anything but the socket file it owns.
+
+### Networks
+
+```mermaid
+flowchart LR
+  gh[(GitHub)]
+  sock[/"/var/run/docker.sock"/]
+
+  subgraph queue["queue"]
+    pg[("postgres")]
+    api["api<br/>127.0.0.1:8080"]
+  end
+  subgraph dockernet["docker (internal)"]
+    proxy["docker-proxy<br/>(the only socket holder)"]
+  end
+  subgraph gatenet["gate (internal)"]
+    gk["gatekeeper<br/>:7171, no published port"]
+  end
+
+  disp["dispatcher"]
+  disp --- pg
+  api --- pg
+  disp -- "tcp 2375, allow-listed calls" --> proxy
+  proxy -- "read-only mount" --> sock
+  disp -- "key-authenticated" --> gk
+  disp -- "egress network: clone, read issues" --> gh
+  gk -- "gatekeeper-egress network: push, open draft PR" --> gh
+```
+
+- `queue` carries Postgres, the Dispatcher and the Api. It is not `internal`, because Docker cannot
+  publish a port from a network that is internal and the Api publishes one. The cost: Postgres and
+  the Api have a route out through that network's NAT. Splitting a loopback-only edge network off
+  for the Api would remove it, and is a small change when the Api grows real listeners.
+- `docker` and `gate` are `internal: true`: no route out of either.
+- `egress` (Dispatcher only) and `gatekeeper-egress` (Gatekeeper only) are separate networks, so the
+  two cannot reach each other over their way out. The Gatekeeper is on neither `queue` nor `docker`.
+
+### Who holds what
+
+| | Docker socket | GitHub read token | GitHub write token | Gate key | Model credential | Database password |
+|---|---|---|---|---|---|---|
+| `docker-proxy` | **yes** (read-only mount) | no | no | no | no | no |
+| `dispatcher` | no (reaches the proxy) | **yes** | no | yes | **yes**, handed to a workbench by name | yes |
+| `gatekeeper` | no | no | **yes** | yes | no | no |
+| `postgres` | no | no | no | no | no | yes |
+| `api` | no | no | no | no | no | no (yet) |
+
+Secrets enter only through the environment of `docker compose` (the gitignored `.env`, or the shell).
+The compose file holds `${NAME}` references and `:?` markers that stop a render when a required value is
+missing; it holds no value. The model credential is optional in the compose file, because a stack with only a `smoke` workbench needs none.
+
+### The Docker proxy policy
+
+`wollomatic/socket-proxy` matches each request's method and path against a regex per method; anything
+unmatched gets 403. The policy is in `deploy/compose.yaml`, and the test
+`ComposeTopologyTests.TheDockerProxyAllowsTheDispatchersCallsAndRefusesTheRest` checks it against a
+list of allowed and refused calls.
+
+- Allowed: version handshake (`/_ping`, `/version`); containers: list, create, start, stop, kill,
+  restart, wait, inspect, logs, remove, and the archive calls (GET and HEAD to read the output, PUT to
+  copy the input in); images: inspect one image by name (no list, no pull); networks and volumes:
+  create, inspect, list, remove, and connect and disconnect for networks.
+- Refused by omission: exec and attach, commit, build, image pull, push, load, tag, prune of
+  anything, swarm, nodes, secrets, configs, services, tasks, plugins, system (`/info`, `df`), events,
+  container top, stats and export.
+- Bind mounts are refused (`-allowbindmountfrom` set to a directory that does not exist). Without the
+  flag the proxy let a `Binds: ["/:/host"]` create through; with it, 403. This matters because the
+  workbench gets no binds (ADR 0003).
+- Only the Dispatcher may connect (`-allowfrom=dispatcher`, resolved by the proxy).
+- **What the proxy does not do:** it does not read the body of `POST /containers/create`, apart from
+  bind mounts. A `Privileged: true`, host network or `CapAdd` in a create request passes the proxy.
+  The Dispatcher's `HardeningPolicy` (slice 4A) is what stops that, so the policy and the proxy are
+  both needed. The read-only socket mount is hygiene, not a control: the Docker API still works over
+  it.
+- Pulling is refused, so the workbench image must already be in the local image store (built or
+  pulled by a person), which fits "pinned by digest".
+
+### The images
+
+- All three are multi-stage: an SDK stage runs `dotnet publish -c Release`, and the runtime stage is
+  `aspnet` (Gatekeeper, Api) or `runtime` (Dispatcher) with only the published output. Base images
+  are pinned by digest through `ARG`s. There is no `# syntax=` line, so the build pulls no unpinned
+  frontend image.
+- The runtime images run as `1654:1654` (the `app` user the .NET images ship) and write only to `/tmp`
+  and `/data`.
+- Git comes from the distribution's package (`apt-get install --no-install-recommends git`), so its
+  version follows the pinned base image's repositories on the day of the build; it is not itself
+  pinned. The Dispatcher image has no Docker CLI.
+- **gitleaks 8.30.1** is downloaded inside the build from
+  `https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/` with `ADD --checksum`, so the build
+  fails when the archive's SHA256 differs. The checksums are the release's own
+  `gitleaks_8.30.1_checksums.txt`: `linux_x64` `551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb`
+  and `linux_arm64` `e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080`. The x64 value
+  was also confirmed by hashing a separately downloaded archive, and a build with a wrong checksum was
+  seen to fail. This pins the archive, not the publisher: the checksum file comes from the same release
+  page, so it guards against a swapped or corrupted asset and a changed download, not against a
+  compromised release at the moment the pin was made. `Gatekeeper:MinGitleaksVersion` defaults to the
+  same `8.30.1`, and `ImageFileTests` fails if the Dockerfile and the option drift apart.
 
 ## Host mode and sandbox mode
 
 [ADR 0005](adr/0005-host-mode-and-sandbox-mode.md). **Host mode** runs the agent as you, on your
 `claude` login, with no sandbox. It is only for `nightshift run-local` on an issue file you wrote;
 the queue refuses it unless a repo is marked owner-trusted. **Sandbox mode** runs the agent in a
-workbench with `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`. The first working path
-(slice 1) is host mode and is built; the first real GitHub run is sandbox mode (slice 4). Today
-`run-local` starts the agent host as a plain child process. `ISandbox` and `HostSandbox` do not
-exist yet; they arrive with the Dispatcher (slice 3).
+workbench with `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, or an API key. Both are built.
+`run-local` starts the agent host as a plain child process in host mode. In sandbox mode
+(`NIGHTSHIFT_MODE=sandbox`) the agent host finds its input at `/etc/nightshift/input.json` and a bare
+clone at `/etc/nightshift/repo.git`, clones that locally into `/workspace/repo` (`--no-hardlinks
+--no-recurse-submodules`, no templates, so no hook comes along), checks out `base_sha`, and carries on
+as in host mode. It refuses `host-login`. The first real GitHub run is still ahead.
 
 ## What is not built
 
-Everything except slices 1 and 2 (see [What runs today](#what-runs-today-host-mode-slice-1) and [the Gatekeeper](#the-gatekeepers-checks)). The rows
+Everything except slices 1 to 4 (see [What runs today](#what-runs-today-host-mode-slice-1) and [the Gatekeeper](#the-gatekeepers-checks)). The rows
 are in build order; the slices are in the [v0 plan](superpowers/plans/2026-12-04-nightshift-v0.md).
 
 | Not built | Owner |
 |---|---|
-| Gatekeeper: a durable verdict store (today it is in memory, so a restart forgets verdicts), its compose service and the `gate` network | Slice 4 |
-| `HardeningPolicy`, `DockerSandbox`, workbench image, reaper | Slice 4 |
-| Exposure test (what a shift can see and reach) | Slice 4 |
+| Pushing the workbench image and pinning it in `nightshift.yml` (`build.sh` prints a local image id; the owner builds it, and nothing is pushed) | Slice 4, owner |
 | First real GitHub run, in sandbox mode | Slice 4 |
-| Wiring credential resolution into a running stack (the resolver is built, slice 3) | Slice 4 |
+| Closing the `queue` network (an edge network for the Api) and limiting the Gatekeeper's egress to GitHub | Slice 5, roadmap |
 | Guard hook installed as managed settings in the workbench image (slice 1 passes it with `--settings`) | Slices 1b and 4 |
 | Webhook intake with HMAC, poller fallback, the Api listener split | Slice 5 |
 | Dashboard authentication | Slice 5 |
@@ -511,9 +772,33 @@ are in build order; the slices are in the [v0 plan](superpowers/plans/2026-12-04
   moves on a title edit, and whether the last 20 timeline events are enough on a busy issue (an
   older label event skips the shift as "no recent event"). The token credential helper over real
   https, and the 90-second lease across laptop sleep, are untested.
+- Slice 4A (the Docker backend): everything ran on one machine, Docker Desktop 29.8.2 with Linux
+  containers on Windows 11, using the containerd image store. Not run: Linux or macOS hosts, the rootful
+  Docker Engine, the gVisor (`runsc`) runtime (the policy accepts it, nothing started with it), and the
+  socket proxy (its allow-list above comes from reading the calls the backend makes, not from running
+  through it). The OOM test depends on Docker Desktop's VM enforcing the limit. The model was never
+  called: the end-to-end test uses a fake agent in a test-only image layer, so the real `claude` CLI
+  inside the real image is unchecked, and so is the managed-settings guard hook inside the container.
+  `images/workbench/build.sh` was run once and prints a local image id, not a registry digest; the
+  Docker tests build the image themselves (compiling the agent host, then `docker build`) rather than
+  calling the script, because `bash` on a Windows PATH can be WSL's. Exposure results are for the
+  probe image (busybox) under the real profile settings, not for the real image, which holds more
+  files (Node, git, the CLI) but no more mounts or credentials. `host.docker.internal:2375` was
+  unreachable here because Docker Desktop's TCP endpoint is off; with it on, the probe would report it.
+- Slice 4B (the stack): started only with placeholder values, never with a real token or against
+  GitHub, so the Gatekeeper's push and PR path inside its container is unexercised. The proxy's
+  allow-list was tried with a hand-written client (allowed calls pass, the rest get 403, a bind-mount
+  create is refused) and the Dispatcher started and stayed up against it, but no shift has run through
+  the proxy. The proxy does not read create bodies beyond bind mounts, so `HardeningPolicy` is the
+  control for privileged, host-network and `CapAdd` requests. Docker Desktop only (no Linux host, no
+  ARM: the `linux_arm64` gitleaks stage was never built). The real gitleaks ran only as `gitleaks
+  version` inside the image. Git in the images is the distribution's package on build day, not pinned.
+  Egress is open from the Dispatcher, from the Gatekeeper (anywhere, not only GitHub) and, through the
+  `queue` network, from Postgres and the Api. First-write-wins in the verdict store is tested within one
+  process only.
 - Slice 1b: the workspace tmpfs must be mounted `exec`, or git silently skips the repo's hooks (the
-  rehearsal now fails closed on that). Whether `exec` on `/workspace` is acceptable is for the slice 4
-  exposure test to show.
+  rehearsal fails closed on that). The slice 4 exposure test confirms `/workspace` is the one place an
+  agent can run a program it wrote; that is a known gap, not an unknown one.
 
 Slice 2 (the Gatekeeper) was tested with real git against local `file://` bare repos, a fake
 scanner and a fake `IPullRequests`.

@@ -19,15 +19,25 @@ public sealed class GatekeeperService(BundleVerifier verifier, Publisher publish
         await gate.WaitAsync(cancellationToken);
         try
         {
-            var stored = await store.GetAsync(key.Item1, key.Item2, cancellationToken);
-            if (stored is not null)
+            // An id or attempt that is not storable is never looked up or saved: the verifier refuses it
+            // (the request is not a shift), and a durable store would reject it as a file name.
+            var storable = Nightshift.Core.ShiftId.IsValid(request.ShiftId) && request.Attempt >= 1;
+            if (storable)
             {
-                return stored;
+                var stored = await store.GetAsync(key.Item1, key.Item2, cancellationToken);
+                if (stored is not null)
+                {
+                    return stored;
+                }
             }
 
             using var verdict = await verifier.VerifyAsync(request, cancellationToken);
             var outcome = await publisher.PublishAsync(request, verdict, cancellationToken);
-            await store.SaveAsync(key.Item1, key.Item2, outcome, cancellationToken);
+            if (storable)
+            {
+                await store.SaveAsync(key.Item1, key.Item2, outcome, cancellationToken);
+            }
+
             return outcome;
         }
         finally

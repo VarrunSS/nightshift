@@ -4,17 +4,18 @@ A self-hosted harness that takes a GitHub issue a human has labelled, has a codi
 it unattended inside a locked-down container, and opens a **draft** pull request for a human to
 review. It never merges and never force-pushes, and it treats issue text as untrusted input.
 
-> **Status: v0, pre-1.0, slice 3: host mode runs one shift; the Gatekeeper, the queue and the Dispatcher are built but not yet run together for real.**
+> **Status: v0, pre-1.0, slice 4: every piece from issue to draft PR is built and tested locally with fakes; none has run against real GitHub or the real `claude` yet.**
 > `npx task run-local` runs Claude Code on your own login against a local repo and an issue file,
 > rehearses the repo's pre-push hooks and writes a patch and a bundle. It is **not a sandbox** and
 > has not yet been run against the real `claude` (see [Try it](#try-it-host-mode)). The
 > Gatekeeper (`src/Nightshift.Gatekeeper/`) verifies a bundle (one branch, descends from the
 > recorded base, commit count, protected paths, gitleaks) and opens a draft PR. It is tested against
 > local bare repos with a fake scanner and a fake GitHub; it has **not** pushed to real GitHub or run
-> the real gitleaks. The Postgres queue and the Dispatcher (readiness, safe clone, Gatekeeper
-> hand-off) are built and tested end to end with a fake sandbox, but the Dispatcher cannot run as a
-> process until the Docker workbench backend lands in slice 4. There is no webhook, poller or
-> dashboard yet. [docs/design.md](docs/design.md) says what is built and what is still the plan.
+> the real gitleaks outside a container. Its verdicts are kept in files, and the stack ([Run the stack](#run-the-stack))
+> builds it with a pinned gitleaks. The Postgres queue and the Dispatcher (readiness, safe clone, Gatekeeper
+> hand-off) are built and tested end to end. The Docker sandbox runs each shift in a locked-down
+> workbench container (checked by a hardening policy and an exposure test), tested on Docker Desktop
+> with a fake agent. There is no webhook, poller or dashboard yet. [docs/design.md](docs/design.md) says what is built and what is still the plan.
 
 See [docs/design.md](docs/design.md) for how it is meant to work and what is not built, and
 [CONTEXT.md](CONTEXT.md) for the versions and the glossary.
@@ -35,7 +36,7 @@ token, then checks the result and opens a draft PR. The reasons for each step ar
 - [.NET 10 SDK](https://dot.net)
 - [Node](https://nodejs.org) 24 or later, with npm
 - [git](https://git-scm.com)
-- Optional: Docker Desktop (for the Docker-backed tests and the workbench, neither built yet),
+- Optional: Docker Desktop (for the Docker-backed tests, the stack and the workbench),
   [gh](https://cli.github.com) and [gitleaks](https://github.com/gitleaks/gitleaks)
 
 `bash scripts/doctor.sh` checks all of these and says how to fix what is missing. Git Bash is
@@ -95,6 +96,47 @@ To read the work, run `git fetch <path>/shift.bundle nightshift/<shift-id>` in y
 the patch with `git am`. How it works, and what has not been verified, is in
 [docs/design.md](docs/design.md#what-runs-today-host-mode-slice-1).
 
+## Run the stack
+
+`deploy/compose.yaml` runs the platform as containers: Postgres (the queue), a Docker socket proxy,
+the Dispatcher, the Gatekeeper and the Api. It needs Docker Desktop (or any Docker with the compose
+plugin). **Nothing here has run against real GitHub, and the Dispatcher cannot run yet**, so read
+[what is real](#what-is-real-and-what-is-a-placeholder) before expecting a pull request.
+
+1. Copy `.env.example` to `.env` and fill it in. `.env` is gitignored and is the only place the
+   stack's secrets live: Postgres password, the gate key, a GitHub **read** token (Dispatcher), a
+   GitHub **write** token (Gatekeeper) and the repos the Gatekeeper may publish to. Use two
+   separate fine-grained tokens limited to those repos. The model credential
+   (`CLAUDE_CODE_OAUTH_TOKEN`) is needed only by a workbench that runs Claude; the `smoke` one needs none.
+2. Build the three images, then start the stack:
+
+```sh
+npx task stack-build   # gatekeeper, dispatcher and api images, tagged nightshift-<name>:local
+npx task stack-up      # docker compose -f deploy/compose.yaml --env-file .env up -d --wait
+npx task stack-check   # the topology test: who has the socket, networks, ports, hardening
+npx task stack-down    # stop and remove containers and networks; the data volumes stay
+```
+
+The Api answers on `http://127.0.0.1:8080/livez`. Nothing else is published, and only on loopback.
+The Gatekeeper and the Dispatcher find each other as `gatekeeper:7171` on an internal network.
+
+### What is real and what is a placeholder
+
+| Part | State |
+|---|---|
+| Postgres 17, pinned by digest, healthchecked, data on the `pgdata` volume | Real. Runs with a read-only root and no capabilities |
+| Docker socket proxy (`wollomatic/socket-proxy`, pinned by digest) | Real, and the only service with `/var/run/docker.sock`. Allows the container, network and volume calls the Dispatcher needs and image inspect; refuses exec, attach, build, image pull, bind mounts, swarm, secrets, services, plugins, system and events. Tried by hand against Docker Desktop |
+| Gatekeeper image and service | Real: starts, passes its start-up checks (gitleaks at the pinned version, the write token, the config), keeps verdicts on the `gatekeeper-data` volume. Never run against real GitHub with a real token |
+| Dispatcher image | Real: starts, checks it can reach Docker through the proxy and probes each workbench profile against the hardening policy. No shift has run through the stack yet |
+| Api image | A placeholder that answers `/livez` |
+| The workbench image and its profile in `nightshift.yml` | Built locally with `images/workbench/build.sh`, which prints the reference to pin; `nightshift.yml` still names a placeholder image until you do |
+
+The stack hardens what it runs (read-only root, all capabilities dropped, `no-new-privileges`,
+memory and process limits), but it does not make an untrusted agent safe on its own. Open egress
+for the workbench and the Dispatcher is a known gap
+([ADR 0003](docs/adr/0003-trust-boundaries-and-separate-gatekeeper.md),
+[roadmap](docs/roadmap/egress-control.md)).
+
 ## Tasks
 
 | Task | What it does |
@@ -107,6 +149,10 @@ the patch with `git am`. How it works, and what has not been verified, is in
 | `test` | `dotnet test`, then the agent host and dashboard tests |
 | `test-short` | The same without the tests tagged `Category=Docker`; what the pre-push hook and CI run. The real-gitleaks test (`Category=Tool`) runs only if `gitleaks` is on PATH, and is skipped otherwise |
 | `lint` | `dotnet format --verify-no-changes` and the agent host typecheck |
+| `stack-build` | Build the Gatekeeper, Dispatcher and Api images (`nightshift-<name>:local`). Needs Docker, no secrets |
+| `stack-up` | Start the stack from `deploy/compose.yaml`, with secrets from `.env` ([Run the stack](#run-the-stack)) |
+| `stack-down` | Stop and remove the stack's containers and networks; the data volumes are kept |
+| `stack-check` | The compose topology test and the Dockerfile checks (`Category=Docker`; needs `docker compose`, not a running daemon) |
 
 ## Docs
 
@@ -130,19 +176,22 @@ nightshift/
 ├── src/
 │   ├── Nightshift.Core/        # repo contract, platform config, credential references, shift types
 │   ├── Nightshift.Queue/       # Postgres queue: migrations, capped claims, leases, events
-│   ├── Nightshift.Sandbox/     # ISandbox, FakeSandbox, output archive reader (Docker backend: slice 4)
+│   ├── Nightshift.Sandbox/     # ISandbox, DockerSandbox, HardeningPolicy, reaper, FakeSandbox
 │   ├── Nightshift.Dispatcher/  # claims shifts, checks readiness, clones, hands off to the Gatekeeper
-│   ├── Nightshift.Gatekeeper/  # verifies a bundle, pushes, opens the draft PR (built, slice 2)
+│   ├── Nightshift.Gatekeeper/  # verifies a bundle, pushes, opens the draft PR, keeps verdicts
 │   ├── Nightshift.Api/         # webhook and the dashboard's REST and SSE (placeholder)
 │   └── Nightshift.Cli/         # the `nightshift` command: `run-local` (host mode), `enqueue`
 ├── tests/Nightshift.Tests/     # xUnit: contract parser, CLI, the Gatekeeper
-├── tests/Nightshift.Dispatch.Tests/ # xUnit: queue (real Postgres), config, readiness, Dispatcher
+├── tests/Nightshift.Dispatch.Tests/ # xUnit: queue (real Postgres), Dispatcher, Docker sandbox, exposure
 ├── agent-host/                 # TypeScript: prompt, claude-code adapter, rehearsal, guard hook
 ├── dashboard/                  # Angular app (scaffold)
-├── images/workbench/           # workbench Dockerfile (spike, slice 1b)
-├── deploy/                     # compose stack (planned)
+├── images/workbench/           # workbench image and build.sh (agent host, Claude Code, managed settings)
+├── images/gatekeeper/          # Gatekeeper image: git, and gitleaks pinned with a checked SHA256
+├── images/dispatcher/          # Dispatcher image: git, no Docker CLI
+├── images/api/                 # Api image (placeholder)
+├── deploy/compose.yaml         # the stack: Postgres, Docker proxy, Dispatcher, Gatekeeper, Api
 ├── scripts/                    # doctor.sh, check-commit-msg.sh
-├── nightshift.yml              # platform config: limits, credentials, workbenches (not parsed yet)
+├── nightshift.yml              # platform config: limits, credentials, workbenches (parsed by PlatformConfig)
 ├── .nightshift.yml             # this repo's own repo contract (parsed by Nightshift.Core)
 ├── Taskfile.yml, lefthook.yml  # the task entry point and git hooks
 ├── .github/workflows/ci.yml

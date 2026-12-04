@@ -1,0 +1,7 @@
+# Used by BuildKit for images/gatekeeper/Dockerfile (build context = repository root).
+# Send only what the Dockerfile COPYs. In particular .env never enters the build context.
+*
+!Directory.Build.props
+!src
+**/bin
+**/obj
