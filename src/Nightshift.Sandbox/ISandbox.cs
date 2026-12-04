@@ -19,7 +19,8 @@ public enum SandboxKind
 public sealed record SandboxCheckout(string BareRepoPath, string BaseSha);
 
 /// <summary>One run of a workbench. Everything in it is trusted input from the Dispatcher.</summary>
-/// <param name="ShiftId">The shift id; also names the container.</param>
+/// <param name="ShiftId">The shift id; with <paramref name="Attempt"/> it names the container.</param>
+/// <param name="Attempt">The queue attempt (1-based). A rerun of a shift is a new attempt, so it gets a fresh container.</param>
 /// <param name="Workbench">The profile: image, limits, timeout.</param>
 /// <param name="InputJson">The bytes of <c>input.json</c> (a serialised <see cref="Nightshift.Core.ShiftInput"/>).</param>
 /// <param name="Checkout">The bare repo and the base commit.</param>
@@ -27,13 +28,14 @@ public sealed record SandboxCheckout(string BareRepoPath, string BaseSha);
 /// <param name="Timeout">How long the run may take before it is killed.</param>
 public sealed record SandboxRequest(
     string ShiftId,
+    int Attempt,
     WorkbenchProfile Workbench,
     ReadOnlyMemory<byte> InputJson,
     SandboxCheckout Checkout,
     IReadOnlyDictionary<string, string> Env,
     TimeSpan Timeout)
 {
-    public override string ToString() => $"SandboxRequest(ShiftId: {ShiftId}, Workbench: {Workbench.Name})";
+    public override string ToString() => $"SandboxRequest(ShiftId: {ShiftId}, Attempt: {Attempt}, Workbench: {Workbench.Name})";
 }
 
 /// <summary>
@@ -76,12 +78,38 @@ public static class SandboxFiles
     };
 }
 
-/// <summary>Runs one shift in a workbench and brings the output back. Slice 4 adds the Docker backend.</summary>
+/// <summary>
+/// The backend could not run the workbench at all: Docker is unreachable, the image is missing, the create request broke
+/// the hardening floor. Not a failed agent (that is an <see cref="SandboxOutcome"/>). The message holds no credential value.
+/// </summary>
+public sealed class SandboxException : Exception
+{
+    public SandboxException()
+    {
+    }
+
+    public SandboxException(string message)
+        : base(message)
+    {
+    }
+
+    public SandboxException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
+
+/// <summary>Runs one shift in a workbench and brings the output back. Backends: <see cref="FakeSandbox"/> and the Docker one.</summary>
 public interface ISandbox
 {
     SandboxKind Kind { get; }
 
-    /// <summary>Runs the workbench to the end, the timeout or a cancel. Never throws for a failed agent: that is an outcome.</summary>
+    /// <summary>
+    /// Runs the workbench to the end, the timeout or a cancel. Never throws for a failed agent: that is an outcome.
+    /// <see cref="CancelAsync"/> gives an outcome with <c>Cancelled</c> set; cancelling <paramref name="cancellationToken"/>
+    /// itself stops the run and throws <see cref="OperationCanceledException"/>. Either way the backend cleans up first.
+    /// </summary>
+    /// <exception cref="SandboxException">The workbench could not be run at all.</exception>
     Task<SandboxOutcome> RunAsync(SandboxRequest request, CancellationToken cancellationToken);
 
     /// <summary>Stops the run for this shift, if there is one. The pending <see cref="RunAsync"/> returns an outcome with <c>Cancelled</c> set.</summary>

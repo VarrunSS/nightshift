@@ -5,6 +5,18 @@ public sealed class DispatcherOptions
 {
     public const string Section = "Dispatcher";
 
+    public const string SandboxDocker = "docker";
+    public const string SandboxFake = "fake";
+
+    /// <summary>
+    /// The sandbox backend: <c>docker</c> (the default) runs each shift in a hardened container; <c>fake</c> runs a scripted
+    /// stand-in and is accepted only in the <c>Testing</c> environment, so a real install can never run without a sandbox.
+    /// </summary>
+    public string Sandbox { get; set; } = SandboxDocker;
+
+    /// <summary>How often leftover containers and volumes of crashed runs are removed.</summary>
+    public TimeSpan SandboxReapInterval { get; set; } = TimeSpan.FromMinutes(5);
+
     /// <summary>The platform config (<c>nightshift.yml</c>).</summary>
     public string ConfigPath { get; set; } = "nightshift.yml";
 

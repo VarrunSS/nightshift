@@ -59,3 +59,16 @@ public sealed class DockerFactAttribute : FactAttribute
         }
     }
 }
+
+/// <summary>A theory that needs a Docker daemon. Skipped, with a reason, when there is none.</summary>
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class DockerTheoryAttribute : TheoryAttribute
+{
+    public DockerTheoryAttribute()
+    {
+        if (!DockerAvailability.IsAvailable)
+        {
+            Skip = $"needs Docker, skipped: {DockerAvailability.Reason}";
+        }
+    }
+}

@@ -102,6 +102,34 @@ Building the Gatekeeper changed these details. The decision and the threat table
 - **Scan scope.** gitleaks runs over both the patches and the commit messages, with the
   Gatekeeper's pinned config only.
 
+## Amended (2026-12-04, slice 4A: the Docker backend)
+
+The backend is built (see [design.md](../design.md#the-docker-sandbox-slice-4)). The floor and the
+threat table stand. These details differ from what was written above:
+
+- **`/workspace` is `exec`.** The floor said "tmpfs workspaces". `/tmp` is `noexec`, but
+  `/workspace` has to run programs: git skips a repo's hooks on a `noexec` mount, and the repo's setup
+  command and the rehearsal's pre-push hook need to run there. An agent can therefore run a program
+  it wrote, as the same unprivileged uid, with no capabilities and the same limits. Accepted and
+  listed in the exposure test's known gaps.
+- **Input is uploaded, never bind-mounted.** The input and the bare clone go into a labelled volume
+  through Docker's archive API, then are mounted read-only. Docker refuses an upload into a read-only
+  mount, so a never-started loader container with both volumes writable receives the upload and is
+  removed first. The clone's top-level `hooks/` is not uploaded and the agent host clones with an
+  empty template, so no hook from outside runs in the workbench.
+- **`/out` is `exec`.** A named volume cannot take `noexec`. It holds only result files.
+- **The `HardeningPolicy` check runs on the final create request**, on every create, and once per
+  workbench at start. It reports all violations at once.
+- **Cleanup by label.** A reaper removes `nightshift.managed=true` objects older than twice the longest
+  workbench timeout plus an hour, every 5 minutes. A cancelled or crashed shift cannot leave a
+  container or volume behind for longer than that.
+- **The Docker socket stays behind a proxy** that allows only the calls the backend makes (listed in
+  design.md); the backend never pulls an image and never uses exec or attach.
+- **Exposure is measured, not assumed.** The exposure test found no Dispatcher secret, no Docker
+  socket, no extra mount and no route to a decoy on another network from either workbench. It found
+  the gaps this ADR already accepted (model credential in the environment; open egress when
+  `internal: false`) plus the two above. [Research note](../research/exposure.md).
+
 ## Consequences
 
 - More moving parts than one worker: a second service, a `gate` network and a key to keep. In
@@ -129,4 +157,6 @@ tested.
   makes the owner the author of every PR, and the owner can bypass rulesets.
 - That the Gatekeeper's `https` push, Octokit draft PR and real gitleaks flags work (slice 2 used
   local `file://` remotes, a fake scanner and a fake GitHub).
-- That the hardening floor holds on Docker Desktop for Windows (slice 1b spikes this).
+- That the hardening floor holds on Docker Desktop for Windows: slice 4A ran it there (conformance
+  suite, exposure test, end-to-end with a fake agent). Not run: Linux hosts, rootful Docker Engine,
+  the gVisor runtime, the socket proxy, or the real `claude` CLI inside the image.

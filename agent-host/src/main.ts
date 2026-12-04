@@ -9,7 +9,7 @@
 // environment or input). result.json is always written once the output directory is known.
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve as resolvePath } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ClaudeCodeAdapter } from "./adapters/claude-code.js";
 import type { AgentAdapter, AgentOutcome } from "./adapters/adapter.js";
@@ -56,7 +56,15 @@ export interface MainOverrides {
   guardHookPath?: string;
 }
 
+/** Where a sandbox-mode shift finds the bare repo the Dispatcher cloned (the workbench's input volume). */
+export const SANDBOX_REPO_SOURCE = "/etc/nightshift/repo.git";
+
+type Mode = "host" | "sandbox";
+
 interface Config {
+  mode: Mode;
+  /** Sandbox mode only: the bare repo to clone into the workdir. */
+  repoSource: string;
   inputPath: string;
   outputDir: string;
   workdir: string;
@@ -76,15 +84,22 @@ function readConfig(env: Env): Config {
     if (v === undefined || v === "") throw new MachineryError(`${name} is not set`);
     return v;
   };
-  const mode = need("NIGHTSHIFT_MODE");
-  if (mode !== "host") throw new MachineryError(`NIGHTSHIFT_MODE must be "host" in this version, got "${mode.slice(0, 20)}"`);
+  const rawMode = need("NIGHTSHIFT_MODE");
+  if (rawMode !== "host" && rawMode !== "sandbox") {
+    throw new MachineryError(`NIGHTSHIFT_MODE must be "host" or "sandbox", got "${rawMode.slice(0, 20)}"`);
+  }
+  const mode: Mode = rawMode;
   const workdir = resolvePath(need("NIGHTSHIFT_WORKDIR"));
-  try {
-    if (!statSync(workdir).isDirectory()) throw new Error("not a directory");
-  } catch {
-    throw new MachineryError("NIGHTSHIFT_WORKDIR is not a directory");
+  if (mode === "host") {
+    try {
+      if (!statSync(workdir).isDirectory()) throw new Error("not a directory");
+    } catch {
+      throw new MachineryError("NIGHTSHIFT_WORKDIR is not a directory");
+    }
   }
   return {
+    mode,
+    repoSource: resolvePath(env["NIGHTSHIFT_REPO_SOURCE"] || SANDBOX_REPO_SOURCE),
     inputPath: resolvePath(need("NIGHTSHIFT_INPUT")),
     outputDir: resolvePath(need("NIGHTSHIFT_OUTPUT")),
     workdir,
@@ -168,6 +183,12 @@ export async function main(env: Env = process.env, overrides: MainOverrides = {}
     const slotNames = policyNames(adapter.credentials);
     // Everything the host runs itself (git, hooks, setup) gets no credentials.
     hostEnv = rehearsalEnv(env, slotNames);
+
+    if (config.mode === "sandbox") {
+      // ADR 0005: the sandbox only ever runs with a model credential; the owner's own login is host mode's.
+      if (input.auth === "host-login") throw new ShiftFailure("sandbox mode requires auth subscription or api-key, not host-login");
+      await cloneIntoWorkdir(config, input, hostEnv, env);
+    }
 
     branch = `nightshift/${input.shift_id}`;
     await prepareBranch(config.workdir, input, branch, hostEnv, env);
@@ -287,6 +308,47 @@ function createAdapter(
     });
   }
   throw new ShiftFailure(`unknown adapter "${name}"`);
+}
+
+/**
+ * Sandbox mode: the Dispatcher's bare clone arrives read-only in the input volume. The checkout is made here, inside
+ * the workbench, from a local clone of it: nothing from the repo is checked out on the host (ADR 0003, amendment 6).
+ * An empty template keeps any hook of the source out of the clone; the repo's own hooks arrive with the files and
+ * are installed by its setup command, as in host mode.
+ */
+async function cloneIntoWorkdir(config: Config, input: ShiftInput, hostEnv: Env, env: Env): Promise<void> {
+  const home = env["HOME"];
+  if (home) mkdirSync(home, { recursive: true, mode: 0o700 });
+  try {
+    if (!statSync(config.repoSource).isDirectory()) throw new Error("not a directory");
+  } catch {
+    throw new ShiftFailure("the repo the Dispatcher provides is missing from the workbench");
+  }
+  const parent = dirname(config.workdir);
+  mkdirSync(parent, { recursive: true });
+  const clone = await git(
+    parent,
+    [
+      "-c",
+      "safe.directory=*",
+      "clone",
+      "--quiet",
+      "--no-hardlinks",
+      "--no-recurse-submodules",
+      "--no-checkout",
+      "--template=",
+      "--",
+      config.repoSource,
+      config.workdir,
+    ],
+    hostEnv,
+  );
+  if (clone.exitCode !== 0) throw new ShiftFailure(`cloning the repo inside the workbench failed: ${oneLine(clone.stderr).slice(-400)}`);
+  const known = await git(config.workdir, ["cat-file", "-e", `${input.base_sha}^{commit}`], hostEnv);
+  if (known.exitCode !== 0) throw new ShiftFailure("the base commit is not in the repo the Dispatcher provided");
+  // The empty template leaves no hooks directory; hook installers and `cp x .git/hooks/y` setups expect one.
+  mkdirSync(join(config.workdir, ".git", "hooks"), { recursive: true });
+  // The base commit is checked out by prepareBranch, which creates the shift branch at it.
 }
 
 async function prepareBranch(workdir: string, input: ShiftInput, branch: string, hostEnv: Env, env: Env): Promise<void> {

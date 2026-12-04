@@ -236,8 +236,21 @@ public sealed partial class ShiftProcessor
         var inputJson = JsonSerializer.SerializeToUtf8Bytes(input, ShiftJson.Options);
 
         await EventAsync(shift, "sandbox_started", new { workbench = workbench.Name, timeout_seconds = (int)workbench.Timeout.TotalSeconds });
-        var request = new SandboxRequest(sid, workbench, inputJson, new SandboxCheckout(clone.Path, clone.BaseSha), env, workbench.Timeout);
-        var outcome = await _sandbox.RunAsync(request, ct);
+        var request = new SandboxRequest(sid, shift.Attempt, workbench, inputJson, new SandboxCheckout(clone.Path, clone.BaseSha), env, workbench.Timeout);
+        SandboxOutcome outcome;
+        try
+        {
+            outcome = await _sandbox.RunAsync(request, ct);
+        }
+        catch (SandboxException e)
+        {
+            // The backend could not run the workbench at all (Docker unreachable, image missing). Its messages hold no
+            // credential value, but the scrubber still sees them on the way out.
+            await EventAsync(shift, "sandbox_failed", new { error = Sanitise(scrubber.Scrub(e.Message), 500) });
+            await FinishAsync(state, ShiftState.Failed, $"the sandbox could not run the workbench: {Sanitise(scrubber.Scrub(e.Message), 500)}");
+            return;
+        }
+
         await EventAsync(
             shift,
             "sandbox_finished",

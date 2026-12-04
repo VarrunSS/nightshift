@@ -20,5 +20,15 @@ catch (InvalidOperationException e)
     return 2;
 }
 
-await builder.Build().RunAsync();
+try
+{
+    await builder.Build().RunAsync();
+}
+catch (InvalidOperationException e)
+{
+    // A start-up check failed (Docker unreachable, say): say why and stop, rather than a stack trace.
+    await Console.Error.WriteLineAsync($"cannot start: {e.Message}");
+    return 2;
+}
+
 return 0;

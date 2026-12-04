@@ -10,7 +10,7 @@ public sealed class FakeSandboxTests
         1 << 30, 1, 64, 1 << 20, TimeSpan.FromMinutes(1), false, null);
 
     private static SandboxRequest Request(string id = "s1") =>
-        new(id, Profile, "{}"u8.ToArray(), new SandboxCheckout("C:/repo.git", new string('b', 40)), new Dictionary<string, string> { ["K"] = "v" }, TimeSpan.FromMinutes(1));
+        new(id, 1, Profile, "{}"u8.ToArray(), new SandboxCheckout("C:/repo.git", new string('b', 40)), new Dictionary<string, string> { ["K"] = "v" }, TimeSpan.FromMinutes(1));
 
     [Fact]
     public async Task ItRecordsRequestsAndReturnsTheScriptedOutcome()

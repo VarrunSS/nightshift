@@ -40,6 +40,10 @@ export async function rehearsePush(options: {
   try {
     const init = await git(sink, ["init", "--quiet", "--bare", sink], env);
     if (init.exitCode !== 0) throw new Error(`could not create the rehearsal repository: ${init.stderr.trim()}`);
+    // The Dispatcher's clone is shallow (--depth 50), and git refuses a push from a shallow repository into a
+    // full one unless the receiving side opts in. The sink is throwaway, so it does.
+    const shallow = await git(sink, ["config", "receive.shallowUpdate", "true"], env);
+    if (shallow.exitCode !== 0) throw new Error(`could not configure the rehearsal repository: ${shallow.stderr.trim()}`);
     const timeoutMs = options.timeoutMs ?? REHEARSAL_TIMEOUT_MS;
     const push = await runProcess(
       "git",

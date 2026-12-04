@@ -2,8 +2,10 @@
 #
 # The Nightshift workbench: the container the agent host and the Claude Code CLI run in.
 #
-# Build from the repository root, after `npm --prefix agent-host run build`:
-#   docker build -f images/workbench/Dockerfile -t nightshift-workbench:spike .
+# Build from the repository root with images/workbench/build.sh (it compiles the agent host first, builds this
+# file and prints the local image id as nightshift-workbench@sha256:<id>), or by hand:
+#   npm --prefix agent-host run build
+#   docker build -f images/workbench/Dockerfile -t nightshift-workbench:local .
 # The build context is the repository root, trimmed by images/workbench/Dockerfile.dockerignore so
 # only agent-host/dist and this directory are sent.
 #
@@ -77,6 +79,13 @@ COPY --chown=root:root agent-host/package.json /opt/nightshift/agent-host/packag
 RUN mkdir -p /etc/claude-code && chmod 0755 /etc/claude-code
 COPY --from=policy --chown=root:root --chmod=0644 /tmp/committed.json /etc/claude-code/managed-settings.json
 
+# The two mount points the Docker sandbox uses (src/Nightshift.Sandbox/Docker). /etc/nightshift is the input volume:
+# root-owned and mounted read-only, with input.json and the bare clone uploaded into it before the container starts.
+# /out is the output volume: owned by the workbench user so the agent host can write its result there. Docker copies this
+# ownership into a new empty volume on first mount, and the sandbox also uploads an owned root entry, so an image that
+# forgets this directory still works. Both are volumes, not tmpfs: /out has to survive the container stopping.
+RUN mkdir -p /etc/nightshift /out  && chmod 0755 /etc/nightshift  && chown 20001:20001 /out  && chmod 0755 /out
+
 # No state is baked in under /workspace or /tmp: both are tmpfs mounts at run time and start empty.
 WORKDIR /workspace
 USER 20001:20001
@@ -85,4 +94,6 @@ ENV HOME=/workspace/home \
     DISABLE_AUTOUPDATER=1 \
     DISABLE_TELEMETRY=1
 
+# The entrypoint is the agent host. The sandbox sets NIGHTSHIFT_MODE=sandbox, so it clones /etc/nightshift/repo.git into
+# /workspace/repo, runs the shift and writes result.json, shift.bundle and the transcript to /out.
 ENTRYPOINT ["node", "/opt/nightshift/agent-host/dist/main.js"]

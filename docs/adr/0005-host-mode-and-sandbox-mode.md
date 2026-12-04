@@ -4,8 +4,8 @@
 
 Accepted (2026-12-04). Narrowed by [ADR 0003](0003-trust-boundaries-and-separate-gatekeeper.md),
 amendment 5. Amended (slice 1): host mode is built as `run-local` starting the agent host as a plain
-child process, not as a `HostSandbox` behind `ISandbox`. Neither exists yet; both arrive with the
-Dispatcher (slice 3). Credentials are in
+child process, not as a `HostSandbox` behind `ISandbox`. Amended (slice 4A): sandbox mode is built as
+`DockerSandbox`, and the agent host has a sandbox mode of its own (below). Credentials are in
 [ADR 0004](0004-pluggable-agent-adapters-and-credential-references.md).
 
 ## Context
@@ -31,6 +31,21 @@ the user can reach.
   differ, so most of the system is tested in host mode before the sandbox exists.
 - **The token is never committed and never handled by an agent.** The owner generates it and
   supplies a reference.
+
+## Amended (2026-12-04, slice 4A)
+
+- **`NIGHTSHIFT_MODE=sandbox`** is a mode of the agent host. It reads `/etc/nightshift/input.json` and a
+  bare clone at `/etc/nightshift/repo.git`, clones that locally into `/workspace/repo` (`--no-hardlinks
+  --no-recurse-submodules`, empty template), checks out `base_sha`, and then proceeds as in host mode.
+  It refuses `auth: host-login`: the login of a person is never in a workbench. Host mode is unchanged.
+- The Dispatcher's clone is shallow (depth 50), and git refuses to push from a shallow repo into a
+  fresh bare repo, so the rehearsal's sink sets `receive.shallowUpdate=true`. This fixed a real failure
+  seen in the first end-to-end run; it applies in both modes.
+- `Dispatcher:Sandbox` is `docker` (the default) or `fake`. `fake` is refused outside the `Testing`
+  environment, so a real install cannot run without a sandbox.
+- The image reference printed by `images/workbench/build.sh` is a *local* image id
+  (`nightshift-workbench@sha256:<id>`). It passes the digest rule and cannot be moved under a running
+  install, but it is not a registry digest, and nothing is pushed.
 
 ## Consequences
 

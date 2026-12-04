@@ -10,6 +10,7 @@ using Nightshift.Dispatcher.Gate;
 using Nightshift.Dispatcher.Readiness;
 using Nightshift.Queue;
 using Nightshift.Sandbox;
+using Nightshift.Sandbox.Docker;
 
 namespace Nightshift.Dispatcher;
 
@@ -19,10 +20,11 @@ public static class DispatcherRegistration
 
     /// <summary>
     /// Registers the Dispatcher. Fails, with a message that says why, if the config is invalid, the database is not
-    /// configured, or there is no sandbox backend (only the Testing environment gets the fake one: the real one is slice 4).
+    /// configured, a workbench profile breaks the hardening floor, or the sandbox backend is not usable (the fake one is only
+    /// accepted in the Testing environment). Whether Docker answers is checked when the host starts, before any claim loop.
     /// </summary>
     /// <exception cref="PlatformConfigException">nightshift.yml is invalid.</exception>
-    /// <exception cref="InvalidOperationException">A required setting or the sandbox backend is missing.</exception>
+    /// <exception cref="InvalidOperationException">A required setting or the sandbox backend is missing or unusable.</exception>
     public static IServiceCollection AddDispatcher(this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -39,10 +41,14 @@ public static class DispatcherRegistration
             throw new InvalidOperationException("no database configured: set NIGHTSHIFT_DB or ConnectionStrings:Queue");
         }
 
-        if (!environment.IsEnvironment(TestingEnvironment))
+        var useDocker = options.Sandbox switch
         {
-            throw new InvalidOperationException("no sandbox backend configured (slice 4): the Docker backend does not exist yet");
-        }
+            DispatcherOptions.SandboxDocker => true,
+            DispatcherOptions.SandboxFake when environment.IsEnvironment(TestingEnvironment) => false,
+            DispatcherOptions.SandboxFake => throw new InvalidOperationException(
+                "Dispatcher:Sandbox=fake runs no container and is only accepted in the Testing environment; use docker"),
+            _ => throw new InvalidOperationException("Dispatcher:Sandbox must be docker or fake"),
+        };
 
         var resolver = new CredentialResolver(userSecrets: UserSecretsLookup.Create());
         var dispatcherId = options.DispatcherId ?? $"{Environment.MachineName.ToLowerInvariant()}-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..6]}";
@@ -52,7 +58,15 @@ public static class DispatcherRegistration
         services.AddSingleton<ICredentialResolver>(resolver);
         services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
         services.AddSingleton(sp => new ShiftQueue(sp.GetRequiredService<NpgsqlDataSource>()));
-        services.AddSingleton<ISandbox>(new FakeSandbox());
+        if (useDocker)
+        {
+            AddDockerSandbox(services, configuration, config, options, resolver);
+        }
+        else
+        {
+            services.AddSingleton<ISandbox>(new FakeSandbox());
+        }
+
         services.AddSingleton<ICloner>(_ => new GitCloner(
             options.GitBaseUrl,
             token: () => TryResolve(resolver, config, "NIGHTSHIFT_GITHUB_READ_TOKEN")));
@@ -87,6 +101,41 @@ public static class DispatcherRegistration
             dispatcherId,
             sp.GetRequiredService<ILogger<DispatcherService>>()));
         return services;
+    }
+
+    private static void AddDockerSandbox(IServiceCollection services, IConfiguration configuration, PlatformConfig config, DispatcherOptions options, ICredentialResolver resolver)
+    {
+        // The floor is judged on a sample request per workbench, so a bad profile stops the process here, not at its first shift.
+        var problems = HardeningProbe.Check(config);
+        if (problems.Count > 0)
+        {
+            throw new InvalidOperationException($"the workbench profiles break the hardening floor: {string.Join("; ", problems)}");
+        }
+
+        Uri endpoint;
+        try
+        {
+            endpoint = DockerEndpoint.Resolve(configuration["DOCKER_HOST"]);
+        }
+        catch (ArgumentException e)
+        {
+            throw new InvalidOperationException(e.Message, e);
+        }
+
+        services.AddSingleton(sp => new DockerSandbox(DockerSandbox.CreateClient(endpoint), log: sp.GetRequiredService<ILogger<DockerSandbox>>(), ownsClient: true));
+        services.AddSingleton<ISandbox>(sp => sp.GetRequiredService<DockerSandbox>());
+        // Registered before the migrations and the claim loops: if Docker does not answer, nothing else starts.
+        services.AddHostedService(sp => new DockerStartupCheck(
+            sp.GetRequiredService<DockerSandbox>(),
+            config,
+            resolver,
+            endpoint,
+            sp.GetRequiredService<ILogger<DockerStartupCheck>>()));
+        services.AddHostedService(sp => new SandboxReaperService(
+            new DockerReaper(sp.GetRequiredService<DockerSandbox>().Client, sp.GetRequiredService<ILogger<DockerReaper>>()),
+            DockerReaper.MaxAgeFor(config),
+            options.SandboxReapInterval,
+            sp.GetRequiredService<ILogger<SandboxReaperService>>()));
     }
 
     private static string ReferenceOrThrow(PlatformConfig config, string name) =>
