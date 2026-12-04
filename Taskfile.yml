@@ -1,0 +1,102 @@
+# Nightshift's single entry point: https://taskfile.dev
+# Run it as `npx task <name>` (the version is pinned in the root package.json). `npx task`
+# alone lists the tasks. Commands avoid shell-specific syntax so they run the same from Git
+# Bash and PowerShell on Windows; the shell scripts are called through `bash`.
+version: "3"
+
+tasks:
+  default:
+    desc: List the tasks
+    silent: true
+    cmds:
+      - "{{.TASK_EXE}} --list"
+
+  setup:
+    desc: Install dependencies and git hooks, then run doctor
+    cmds:
+      - task: install-root
+      - task: install-agent-host
+      - task: install-dashboard
+      - dotnet restore Nightshift.slnx
+      - npx lefthook install
+      - task: doctor
+
+  install-root:
+    desc: Install the repo tools (task, lefthook)
+    cmds:
+      - npm ci
+
+  install-agent-host:
+    desc: Install the agent host dependencies
+    dir: agent-host
+    cmds:
+      - npm ci
+
+  install-dashboard:
+    desc: Install the dashboard dependencies
+    dir: dashboard
+    cmds:
+      - npm ci
+
+  doctor:
+    desc: Check this machine can build and test Nightshift (changes nothing)
+    silent: true
+    cmds:
+      - bash scripts/doctor.sh
+
+  build:
+    desc: Build the .NET solution, the agent host and the dashboard
+    cmds:
+      - dotnet build Nightshift.slnx
+      - task: build-agent-host
+      - task: build-dashboard
+
+  build-agent-host:
+    desc: Compile the agent host
+    dir: agent-host
+    cmds:
+      - npm run build
+
+  build-dashboard:
+    desc: Build the dashboard
+    dir: dashboard
+    cmds:
+      - npm run build
+
+  test:
+    desc: Run every test, including the ones that need Docker
+    cmds:
+      - dotnet test Nightshift.slnx
+      - task: test-agent-host
+      - task: test-dashboard
+
+  test-short:
+    desc: Run the tests that do not need Docker (what the pre-push hook and CI run)
+    cmds:
+      - dotnet test Nightshift.slnx --filter "Category!=Docker"
+      - task: test-agent-host
+      - task: test-dashboard
+
+  test-agent-host:
+    desc: Run the agent host tests
+    dir: agent-host
+    cmds:
+      - npm test
+
+  test-dashboard:
+    desc: Run the dashboard tests once, without watching
+    dir: dashboard
+    cmds:
+      - npx ng test --watch=false
+
+  lint:
+    desc: Check formatting and types (what CI runs)
+    cmds:
+      - dotnet format Nightshift.slnx --verify-no-changes
+      - task: typecheck-agent-host
+
+  typecheck-agent-host:
+    desc: Type-check the agent host without emitting files
+    dir: agent-host
+    cmds:
+      - npm run typecheck

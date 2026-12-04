@@ -1,0 +1,9 @@
+{
+  "name": "nightshift-tooling",
+  "private": true,
+  "description": "Pins the repo's developer tools (task, lefthook). Run `npm ci` once, then `npx task setup`.",
+  "devDependencies": {
+    "@go-task/cli": "3.55.0",
+    "lefthook": "2.2.4"
+  }
+}

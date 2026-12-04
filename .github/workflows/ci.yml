@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Read-only by default. Nothing here needs to write to the repo, and a job that runs code from a
+# pull request should hold as little as possible.
+permissions:
+  contents: read
+
+# actions/checkout is pinned by commit SHA (the SHA and tag are taken from a local reference
+# workflow, not looked up online).
+# TODO: pin setup-dotnet and setup-node to commit SHAs and confirm the current major versions.
+jobs:
+  dotnet:
+    name: dotnet format, build and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-dotnet@v5  # TODO: pin to commit SHA
+        with:
+          dotnet-version: 10.x
+
+      - run: dotnet format Nightshift.slnx --verify-no-changes
+
+      - run: dotnet build Nightshift.slnx
+
+      # The Docker-backed tests are tagged Category=Docker and run locally with `task test`.
+      - run: dotnet test Nightshift.slnx --no-build --filter "Category!=Docker"
+
+  agent-host:
+    name: agent host typecheck and test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-host
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-node@v6  # TODO: pin to commit SHA
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: agent-host/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  dashboard:
+    name: dashboard build and test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - uses: actions/setup-node@v6  # TODO: pin to commit SHA
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - run: npm ci
+      - run: npm run build
+      - run: npx ng test --watch=false

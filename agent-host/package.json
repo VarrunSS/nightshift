@@ -1,0 +1,18 @@
+{
+  "name": "@nightshift/agent-host",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Runs inside a workbench: builds the fenced prompt, drives an agent adapter, commits and rehearses the push.",
+  "bin": { "nightshift-agent-host": "dist/main.js" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "~6.0.2",
+    "vitest": "^5.1.2"
+  }
+}

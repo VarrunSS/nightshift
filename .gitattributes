@@ -1,0 +1,6 @@
+# Keep line endings as LF on every machine, to match .editorconfig. Without this, Windows
+# checkouts convert to CRLF and `dotnet format --verify-no-changes` fails.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary

@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Nightshift.Api/Nightshift.Api.csproj" />
+    <Project Path="src/Nightshift.Cli/Nightshift.Cli.csproj" />
+    <Project Path="src/Nightshift.Core/Nightshift.Core.csproj" />
+    <Project Path="src/Nightshift.Dispatcher/Nightshift.Dispatcher.csproj" />
+    <Project Path="src/Nightshift.Gatekeeper/Nightshift.Gatekeeper.csproj" />
+    <Project Path="src/Nightshift.Queue/Nightshift.Queue.csproj" />
+    <Project Path="src/Nightshift.Sandbox/Nightshift.Sandbox.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Nightshift.Tests/Nightshift.Tests.csproj" />
+  </Folder>
+</Solution>

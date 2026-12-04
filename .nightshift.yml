@@ -1,0 +1,13 @@
+# Nightshift's own repo contract, so Nightshift can work on Nightshift once it runs.
+# Format and rules: "The repo contract" in CONTRIBUTING.md. Read from the base commit, so a
+# change on an agent's branch never alters what judges it.
+version: 1
+commands:
+  # Required. Installs dependencies and the git hooks (commit-msg and pre-push are the gate).
+  setup: npx task setup
+  # Required. The fast check: no Docker-backed tests.
+  check: npx task test-short
+# Paths an agent may not change, on top of the built-in defaults. These are what judges
+# agent work (task and hook definitions, the platform config) or what runs it.
+protected:
+  add: [Taskfile.yml, lefthook.yml, scripts/, nightshift.yml]

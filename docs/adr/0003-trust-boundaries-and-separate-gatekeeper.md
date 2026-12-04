@@ -1,0 +1,108 @@
+# ADR 0003: Treat issues, repos and agent output as untrusted, and open PRs only through a separate Gatekeeper
+
+## Status
+
+Accepted (2026-12-04), with ten amendments from the
+[trust boundaries review](../research/trust-boundaries-review.md) folded in below. The queue
+amendment (10) is detailed in [ADR 0002](0002-postgres-queue-with-skip-locked.md). Host mode is
+decided in [ADR 0005](0005-host-mode-and-sandbox-mode.md) and credentials in
+[ADR 0004](0004-pluggable-agent-adapters-and-credential-references.md).
+
+## Context
+
+Nightshift runs a program that reads text an outsider may have written (an issue), edits code an
+outsider may have written (the target repo) and holds a model credential, on a machine that can
+reach Docker and GitHub. A label from a human is the only gate on the work starting. If any one
+part is fooled, the damage should stop there.
+
+The assets are the GitHub write and read tokens, the model credential (a long-lived `setup-token`
+token is high value), the target repos and their CI secrets, the host (the Docker API is
+root-equivalent, and on Docker Desktop for Windows it reaches shared drives), and the queue and
+transcripts (which can contain secrets).
+
+## Decision
+
+Three parties, each with one credential and no route to the others' credentials: the
+**Dispatcher** (GitHub read token), the **workbench** (model credential) and the **Gatekeeper**
+(GitHub write token). Nothing any of them is sent is trusted without a check made by someone
+else.
+
+- **A separate Gatekeeper service** is the only holder of the write token. It verifies the
+  bundle itself and opens a draft PR. It never merges and never force-pushes.
+- **Fresh read, not the event.** The Dispatcher re-reads the issue at claim time and builds the
+  prompt from that read, never from the webhook's text.
+- **A hardening floor on every workbench:** image pinned by digest, non-root uid, all
+  capabilities dropped, `no-new-privileges`, read-only root with tmpfs workspaces, memory, CPU,
+  pids and time limits, no Docker socket, no binds, no published ports. A `HardeningPolicy`
+  checks the final create request and reports every violation.
+- **The Gatekeeper's checks** (one branch; descends from the Dispatcher's base SHA; commit count
+  in range; no protected path touched; gitleaks clean) run on a clone it makes itself.
+- **Draft PRs only,** and the agent's text reaches GitHub only sanitised.
+
+### Amendments from the review
+
+1. **Pull, don't push, the bundle.** The workbench has no route to the Gatekeeper. The Dispatcher
+   extracts the output from the stopped container (regular files, size caps) and sends it to the
+   Gatekeeper over a key-authenticated `gate` network with metadata from the database. An HTTP
+   push would give untrusted code a route to the token holder, and a shared volume would make the
+   Gatekeeper parse an attacker-controlled filesystem (symlinks, FIFOs, huge files, races).
+2. **CI secrets.** `nightshift/*` branches live in the base repo, not a fork, so `pull_request`
+   CI runs agent-written code with the repo's secrets and a writable `GITHUB_TOKEN`. Onboarding
+   and `nightshift doctor` require read-only default workflow permissions and secret-bearing
+   `pull_request` jobs gated on `draft == false`.
+3. **Repo-level agent config is ignored.** A target repo's `.claude/settings.json` or `.mcp.json`
+   can add hooks, MCP servers or `env` such as `ANTHROPIC_BASE_URL`. Project settings and MCP
+   config are excluded, and the fail-closed credential check also refuses base-URL and
+   alternate-provider variables.
+4. **Edit after label skips the shift.** If the issue was edited after the label event, the
+   shift is skipped, because a maintainer approved the text they saw, not the text now. Enqueues
+   dedupe on the label event.
+5. **Host mode is `run-local` only** unless a repo is marked owner-trusted.
+6. **The Dispatcher clones without a checkout** and only parses `.nightshift.yml`. Checking out an
+   untrusted tree has a history of clone-time code execution, especially on case-insensitive
+   filesystems.
+7. **Two Api listeners.** The webhook listener may be tunnelled to the internet. The dashboard
+   listener binds to loopback, checks the `Host` header and requires a per-install token, with no
+   CORS, JSON-only POSTs and no trusted-HTML rendering of transcripts.
+8. **Write token:** fine-grained, limited to the allow-listed repos, with contents and pull
+   requests access only.
+9. **Hostile output handling:** `fsck` the bundle, scrub transcripts of secret-looking strings,
+   and sanitise PR text (strip `@mentions` and closing keywords, cap lengths).
+10. **Queue:** claims serialised by an advisory lock, a lease plus heartbeat, `gating` in the
+    one-active index, bounded account pauses ([ADR 0002](0002-postgres-queue-with-skip-locked.md)).
+
+### Threat table
+
+| Attacker | Controls | Gaps found, and the fix |
+|---|---|---|
+| Issue author, prompt injection | Allow-list, label gate, fresh read, fenced prompt, Gatekeeper content checks | Edit after label: skip the shift (4). Untrusted text reaching GitHub: sanitise (9) |
+| Malicious repo content (hooks, settings, CI) | Rehearsal only in the workbench; Gatekeeper runs git with hooks off | No checkout in the Dispatcher (6); agent ignores project settings and MCP config (3); CI-secret exposure handled by onboarding rules (2) |
+| Compromised agent in the workbench | Hardening floor, no GitHub credential, guard hook | Holds the model token with open egress: **accepted and documented**. Hooks run as the same uid and can read the agent host's environment. Rotate the token, trust only owner-approved issues, add an egress proxy later, scrub transcripts (9) |
+| Forged webhook | HMAC over the raw body, delivery-id dedupe, size limit | Low impact, because readiness still applies. Own listener (7) |
+| Dashboard visitor (another site in the browser) | Loopback bind | CSRF and DNS rebinding: Host allow-list, per-install token, no CORS, JSON-only POSTs (7) |
+| Host mode | None: the agent runs as the user | `run-local` only (5) |
+
+## Consequences
+
+- More moving parts than one worker: a second service, a `gate` network and a key to keep. In
+  return a compromise of the Dispatcher or the workbench cannot push, and a compromise of the
+  Gatekeeper cannot reach a model credential or run agent code.
+- The Dispatcher must parse a Docker archive stream safely. That parser is security-critical and
+  gets its own tests with hostile archives.
+- The Gatekeeper cannot take anything from the workbench's `result.json` on trust, so that file
+  is for display only.
+- The guard hook and the rehearsal are a convenience that keeps the agent from skipping hooks.
+  They are not a boundary, and the Gatekeeper does not rely on them.
+- The open-egress gap stays until the egress proxy exists. See the
+  [roadmap](../roadmap/egress-control.md).
+
+## Not verified
+
+None of this is built, so none of it has been tested.
+
+- The exact Claude Code flag and setting names (`--setting-sources`, `--strict-mcp-config`,
+  `allowManagedHooksOnly`) for the pinned CLI version.
+- Whether `claude setup-token` tokens can be scoped or revoked per device.
+- Whether a GitHub App, a machine user or an owner PAT is the right write identity. An owner PAT
+  makes the owner the author of every PR, and the owner can bypass rulesets.
+- That the hardening floor holds on Docker Desktop for Windows (slice 1b spikes this).

@@ -1,0 +1,23 @@
+# Git hooks, installed by `npx task setup` (which runs `npx lefthook install`).
+# They run the same checks as CI, so a failure shows up before the push, not after.
+
+pre-commit:
+  parallel: true
+  commands:
+    dotnet-format:
+      glob: "*.cs"
+      run: dotnet format Nightshift.slnx --verify-no-changes --include {staged_files}
+    agent-host-typecheck:
+      glob: "agent-host/**/*.ts"
+      run: npm --prefix agent-host run typecheck
+
+commit-msg:
+  commands:
+    message:
+      run: bash scripts/check-commit-msg.sh {1}
+
+# The fast tests: everything except the Docker-backed ones. CI runs the same filter.
+pre-push:
+  commands:
+    test-short:
+      run: npx task test-short

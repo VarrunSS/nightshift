@@ -1,0 +1,98 @@
+# Nightshift platform configuration.
+#
+# NOTHING PARSES THIS FILE YET. Slice 0 is a skeleton; the loader arrives with the Dispatcher
+# (slice 3) and the workbench profiles are enforced in slice 4. The file records the intended
+# shape so the design can be reviewed, and each value says why it is what it is.
+#
+# This is the platform's config, owned by whoever runs Nightshift. It is not the repo contract
+# (`.nightshift.yml`, with a leading dot), which lives in each target repo. Nothing an issue,
+# an agent or a target repo writes can change this file (ADR 0003).
+#
+# It holds no secrets. Credentials appear only as references (see `credentials`).
+
+# How many shifts may run at once. Work over a cap waits in the queue; it is never dropped
+# (ADR 0002). Sized for one laptop: a workbench is limited to 3 GiB (below), so 2 at a time
+# leaves room for Docker Desktop's VM, Postgres and the .NET services.
+limits:
+  global: 2
+  # One shift per repo, so two shifts never race to change the same code.
+  per_repo: 1
+  # One shift per credential account. A subscription has a shared rate limit, and two shifts on
+  # it would trip that limit sooner and pause both.
+  per_account: 1
+
+# The poller is the fallback intake: on each cron tick it queues open `nightshift:ready` issues
+# of the repos listed here. The webhook is the main path; the poller catches missed deliveries.
+# It stays off while `repos` is empty. Only repos you trust belong here. Example:
+#   repos:
+#     - name: owner/name          # the repo
+#       base: main                # the branch shifts start from (default: main)
+#       workbench: claude         # which profile below runs the shift (default: claude)
+#       trust: owner              # who may label issues: owner | collaborators
+poller:
+  cron: "*/5 * * * *"
+  repos: []
+
+# Where each credential comes from. The keys are names; the values are references that are
+# resolved when the stack starts and handed only to the process that needs them (ADR 0004).
+#   env:NAME           the Dispatcher's or the Gatekeeper's own environment
+#   file:/path         a mounted secret file (compose secrets, Docker secrets)
+#   user-secrets:KEY   the .NET user-secrets store, for development only
+# A vault reference may be added later. Never put a value here.
+credentials:
+  references:
+    # The model credential. Generate it once with `claude setup-token` (Claude subscription).
+    # Only a workbench receives it, and only if its profile lists it.
+    CLAUDE_CODE_OAUTH_TOKEN: env:CLAUDE_CODE_OAUTH_TOKEN
+    # Read-only: the Dispatcher uses it to re-read issues and clone. No workbench gets it.
+    NIGHTSHIFT_GITHUB_READ_TOKEN: env:NIGHTSHIFT_GITHUB_READ_TOKEN
+    # Write: held by the Gatekeeper alone. Fine-grained, limited to the allow-listed repos,
+    # with contents and pull requests access only (ADR 0003, amendment 8).
+    NIGHTSHIFT_GITHUB_WRITE_TOKEN: env:NIGHTSHIFT_GITHUB_WRITE_TOKEN
+    # Shared by the Dispatcher and the Gatekeeper, so only the Dispatcher can hand over a bundle.
+    NIGHTSHIFT_GATE_KEY: env:NIGHTSHIFT_GATE_KEY
+
+# A workbench is the fixed shape a shift runs in. It comes from this file only. The Docker
+# backend refuses to start a workbench that breaks the hardening floor in ADR 0003: non-root user,
+# no capabilities, read-only root, limits set, image pinned by digest.
+workbenches:
+  claude:
+    # Which agent adapter drives the agent CLI inside (ADR 0004).
+    adapter: claude-code
+    # How the adapter authenticates. `subscription` uses CLAUDE_CODE_OAUTH_TOKEN. The agent host
+    # refuses to start if the variables it sees do not match (for example ANTHROPIC_API_KEY set
+    # in this mode), so a shift cannot silently bill a different account.
+    auth: subscription
+    # Names of the credentials passed in, never values. Anything not listed is not passed.
+    credentials: [CLAUDE_CODE_OAUTH_TOKEN]
+    # Placeholder. The image is built in slice 4; pin it by digest then, not by tag, so a
+    # tag cannot be moved under a running install.
+    image: nightshift-workbench@sha256:<pin after slice 4>
+    # A runaway agent hits these limits instead of the host. The workspace is a memory-backed
+    # tmpfs, so its size counts against `memory`.
+    memory: 3GiB
+    cpus: 2
+    pids: 512
+    workspace: 1GiB
+    # A shift that has not finished by then is killed and recorded as failed.
+    timeout: 20m
+    # The agent has to reach the model API and the package registries its repo needs, so egress
+    # is open. This is a known and accepted gap: a compromised agent can send the model token
+    # anywhere. It is limited by trusting only owner-approved issues and rotating the token
+    # (ADR 0003). Setting this to true cuts all egress, which only suits profiles that need none.
+    internal: false
+
+  # A workbench that runs no agent: it checks the platform itself (the container starts, the
+  # limits hold, output comes back) without spending any model credit.
+  smoke:
+    agent: none
+    # Pinned by digest like every image. busybox 1.37.0.
+    image: busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e
+    command: ["sh", "-c", "echo nightshift smoke ok"]
+    memory: 64MiB
+    cpus: 1
+    pids: 64
+    workspace: 16MiB
+    timeout: 1m
+    # No agent means no need for the network.
+    internal: true
