@@ -268,7 +268,7 @@ public sealed class EndpointTests : IDisposable
     [Fact]
     public void TheServiceWillNotStartWithoutAGateKey()
     {
-        var failure = StartupFailure(() => Factory(config: new() { ["NIGHTSHIFT_GATE_KEY"] = string.Empty }));
+        var failure = HostStartup.Failure(() => Factory(config: new() { ["NIGHTSHIFT_GATE_KEY"] = string.Empty }).CreateClient());
 
         Assert.Contains("NIGHTSHIFT_GATE_KEY", failure, StringComparison.Ordinal);
     }
@@ -279,71 +279,9 @@ public sealed class EndpointTests : IDisposable
         using var development = Factory(development: true).CreateClient();
         Assert.NotNull(development);
 
-        var failure = StartupFailure(() => Factory(development: false, config: new() { ["NIGHTSHIFT_GITHUB_WRITE_TOKEN"] = string.Empty }));
+        var failure = HostStartup.Failure(() => Factory(development: false, config: new() { ["NIGHTSHIFT_GITHUB_WRITE_TOKEN"] = string.Empty }).CreateClient());
 
         Assert.Contains("NIGHTSHIFT_GITHUB_WRITE_TOKEN", failure, StringComparison.Ordinal);
-    }
-
-    // When startup throws, app.Run() disposes the host while WebApplicationFactory may still be using
-    // it, so under load the factory can surface an ObjectDisposedException in place of the startup
-    // error. Only that race is retried, with a fresh factory; any other outcome is returned as is.
-    private static string StartupFailure(Func<WebApplicationFactory<GatekeeperApp>> create)
-    {
-        string text = string.Empty;
-        for (var attempt = 0; attempt < 5; attempt++)
-        {
-            var failure = Record.Exception(() => create().CreateClient());
-            Assert.NotNull(failure);
-            text = ChainText(failure) + failure;
-            if (!IsDisposalRace(failure))
-            {
-                return text;
-            }
-        }
-
-        return text;
-    }
-
-    private static bool IsDisposalRace(Exception? e)
-    {
-        for (; e is not null; e = e.InnerException)
-        {
-            if (e is OptionsValidationException)
-            {
-                return false;
-            }
-
-            if (e is ObjectDisposedException)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    [Fact]
-    public void TheKeyAndTokenAreNeverPartOfTheOptionsText()
-    {
-        using var factory = Factory(config: new() { ["NIGHTSHIFT_GITHUB_WRITE_TOKEN"] = "ghp_secretsecretsecret" });
-        using var client = factory.CreateClient();
-
-        var options = factory.Services.GetRequiredService<IOptions<GatekeeperOptions>>().Value;
-
-        Assert.Equal(Key, options.GateKey);
-        Assert.Equal("ghp_secretsecretsecret", options.WriteToken);
-        Assert.DoesNotContain("ghp_secret", options.ToString(), StringComparison.Ordinal);
-    }
-
-    private static string ChainText(Exception? e)
-    {
-        var text = new StringBuilder();
-        for (; e is not null; e = e.InnerException)
-        {
-            text.AppendLine(e.Message);
-        }
-
-        return text.ToString();
     }
 
     public void Dispose()

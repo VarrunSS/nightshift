@@ -77,17 +77,6 @@ public sealed class StartupCheckTests : IDisposable
         return factory;
     }
 
-    private static string ChainText(Exception? e)
-    {
-        var text = new System.Text.StringBuilder();
-        for (; e is not null; e = e.InnerException)
-        {
-            text.AppendLine(e.Message);
-        }
-
-        return text.ToString();
-    }
-
     [Theory]
     [InlineData("8.30.1", "8.30.1", false)]
     [InlineData("8.30.1\n", "8.30.1", false)]
@@ -119,28 +108,25 @@ public sealed class StartupCheckTests : IDisposable
     [Fact]
     public void ProductionRefusesToStartWithoutGitleaks()
     {
-        var failure = Record.Exception(() => Factory(gitleaksVersion: null, development: false).CreateClient());
+        var failure = HostStartup.Failure(() => Factory(gitleaksVersion: null, development: false).CreateClient());
 
-        Assert.NotNull(failure);
-        Assert.Contains("gitleaks is missing", ChainText(failure), StringComparison.Ordinal);
+        Assert.Contains("gitleaks is missing", failure, StringComparison.Ordinal);
     }
 
     [Fact]
     public void ProductionRefusesToStartWithAGitleaksBelowThePinnedVersion()
     {
-        var failure = Record.Exception(() => Factory(gitleaksVersion: "8.18.4", development: false).CreateClient());
+        var failure = HostStartup.Failure(() => Factory(gitleaksVersion: "8.18.4", development: false).CreateClient());
 
-        Assert.NotNull(failure);
-        Assert.Contains("older than the pinned 8.30.1", ChainText(failure), StringComparison.Ordinal);
+        Assert.Contains("older than the pinned 8.30.1", failure, StringComparison.Ordinal);
     }
 
     [Fact]
     public void ProductionRefusesToStartWithoutTheWriteToken()
     {
-        var failure = Record.Exception(() => Factory("8.30.1", development: false, token: string.Empty).CreateClient());
+        var failure = HostStartup.Failure(() => Factory("8.30.1", development: false, token: string.Empty).CreateClient());
 
-        Assert.NotNull(failure);
-        Assert.Contains("NIGHTSHIFT_GITHUB_WRITE_TOKEN", ChainText(failure), StringComparison.Ordinal);
+        Assert.Contains("NIGHTSHIFT_GITHUB_WRITE_TOKEN", failure, StringComparison.Ordinal);
     }
 
     [Fact]
