@@ -4,13 +4,16 @@ A self-hosted harness that takes a GitHub issue a human has labelled, has a codi
 it unattended inside a locked-down container, and opens a **draft** pull request for a human to
 review. It never merges and never force-pushes, and it treats issue text as untrusted input.
 
-> **Status: v0, pre-1.0, slice 1: one shift runs in host mode.** `npx task run-local` runs
-> Claude Code on your own login against a local repo and an issue file, rehearses the repo's
-> pre-push hooks and writes a patch and a bundle. It is **not a sandbox** and has not yet been run
-> against the real `claude` (see [Try it](#try-it-host-mode)). There is still no queue, no
-> Dispatcher, no Gatekeeper, no workbench container, no GitHub integration and no dashboard.
-> Everything in [docs/design.md](docs/design.md) outside "What runs today" is the plan, not the
-> behaviour.
+> **Status: v0, pre-1.0, slice 2: one shift runs in host mode, and the Gatekeeper exists.**
+> `npx task run-local` runs Claude Code on your own login against a local repo and an issue file,
+> rehearses the repo's pre-push hooks and writes a patch and a bundle. It is **not a sandbox** and
+> has not yet been run against the real `claude` (see [Try it](#try-it-host-mode)). The
+> Gatekeeper (`src/Nightshift.Gatekeeper/`) verifies a bundle (one branch, descends from the
+> recorded base, commit count, protected paths, gitleaks) and opens a draft PR. It is tested against
+> local bare repos with a fake scanner and a fake GitHub; it has **not** pushed to real GitHub or run
+> the real gitleaks. Nothing calls it yet: there is still no queue, no Dispatcher, no workbench
+> container and no dashboard. Everything in [docs/design.md](docs/design.md) outside "What runs
+> today" and "The Gatekeeper's checks" is the plan, not the behaviour.
 
 See [docs/design.md](docs/design.md) for how it is meant to work and what is not built, and
 [CONTEXT.md](CONTEXT.md) for the versions and the glossary.
@@ -101,7 +104,7 @@ the patch with `git am`. How it works, and what has not been verified, is in
 | `build` | `dotnet build`, then build the agent host (`run-local` needs its `dist/`) and the dashboard |
 | `run-local` | Run one shift in host mode: `npx task run-local -- --repo <path> --issue <file>`. Not a sandbox |
 | `test` | `dotnet test`, then the agent host and dashboard tests |
-| `test-short` | The same without the tests tagged `Category=Docker`; what the pre-push hook and CI run |
+| `test-short` | The same without the tests tagged `Category=Docker`; what the pre-push hook and CI run. The real-gitleaks test (`Category=Tool`) runs only if `gitleaks` is on PATH, and is skipped otherwise |
 | `lint` | `dotnet format --verify-no-changes` and the agent host typecheck |
 
 ## Docs
@@ -128,10 +131,10 @@ nightshift/
 │   ├── Nightshift.Queue/       # Postgres queue: migrations, claims (placeholder)
 │   ├── Nightshift.Sandbox/     # ISandbox, host and Docker backends (placeholder)
 │   ├── Nightshift.Dispatcher/  # claims shifts, checks readiness, starts workbenches (placeholder)
-│   ├── Nightshift.Gatekeeper/  # verifies a bundle, opens the draft PR (placeholder)
+│   ├── Nightshift.Gatekeeper/  # verifies a bundle, pushes, opens the draft PR (built, slice 2)
 │   ├── Nightshift.Api/         # webhook and the dashboard's REST and SSE (placeholder)
 │   └── Nightshift.Cli/         # the `nightshift` command: `run-local` (host mode), a doctor stub
-├── tests/Nightshift.Tests/     # xUnit: contract parser, CLI options, issue file, shift id
+├── tests/Nightshift.Tests/     # xUnit: contract parser, CLI options, issue file, shift id, the Gatekeeper
 ├── agent-host/                 # TypeScript: prompt, claude-code adapter, rehearsal, guard hook
 ├── dashboard/                  # Angular app (scaffold)
 ├── images/workbench/           # workbench Dockerfile (planned)

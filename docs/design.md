@@ -1,8 +1,10 @@
 # Nightshift design: how it works
 
 This is the tour for someone new to the repo. **Slice 1 is built: one shift runs in host mode on
-your own machine** ([What runs today](#what-runs-today-host-mode-slice-1)). **The rest of the flow
-below (queue, Dispatcher, sandbox, Gatekeeper, intake, dashboard) is the plan, not behaviour.**
+your own machine** ([What runs today](#what-runs-today-host-mode-slice-1)). **Slice 2 is built: the
+Gatekeeper verifies a bundle and opens a draft PR, tested against local bare repos**
+([The Gatekeeper's checks](#the-gatekeepers-checks)). **The rest of the flow below (queue,
+Dispatcher, sandbox, intake, dashboard) is the plan, not behaviour.**
 The design was written down first so it could be reviewed before code existed. Anything not built
 is in [What is not built](#what-is-not-built), with the slice that owns it. For direction see the
 [roadmap](roadmap/README.md); for the reasons behind a choice, the [ADRs](#adrs-and-research).
@@ -254,7 +256,7 @@ Gatekeeper.
 | Queue: migrations, claims, caps | `src/Nightshift.Queue/` | the queue's database access | placeholder |
 | `ISandbox`, host and Docker backends | `src/Nightshift.Sandbox/` | Docker API access | placeholder |
 | Dispatcher | `src/Nightshift.Dispatcher/` | GitHub **read** token, gate key | placeholder |
-| Gatekeeper | `src/Nightshift.Gatekeeper/` | GitHub **write** token, gate key | placeholder |
+| Gatekeeper | `src/Nightshift.Gatekeeper/` | GitHub **write** token, gate key | built (slice 2), not yet run against real GitHub |
 | Api: webhook, REST, SSE | `src/Nightshift.Api/` | webhook secret | placeholder |
 | CLI: `nightshift run-local` (and a `doctor` stub) | `src/Nightshift.Cli/` | nothing | `run-local` built (slice 1); `enqueue` not built |
 | Agent host: prompt, adapter, rehearsal, guard hook | `agent-host/` | model credential | built (slice 1), host mode only |
@@ -344,23 +346,77 @@ all.
 
 ## The Gatekeeper's checks
 
-The Gatekeeper takes the bundle bytes plus metadata from the database, and trusts nothing the
-workbench says about repo, base, head, refs, commit count, status, summary, the contract or the
-gitleaks config. It clones the base itself and fetches the bundle with object checks on. It
-requires that:
+Built in slice 2 (`src/Nightshift.Gatekeeper/`). The Gatekeeper takes the bundle bytes plus
+metadata from the database, and trusts nothing the workbench says about repo, base, head, refs,
+commit count, status, summary, the contract or the gitleaks config. `BundleVerifier` is a plain
+class (no HTTP) that clones the base itself and fetches the bundle with object checks on. It
+collects every reason it finds, and refuses unless all of these hold:
 
-- the bundle holds exactly one branch;
-- the branch descends from the base commit the **Dispatcher** recorded;
-- it has between 1 and `max_commits` commits (the contract is read at the base SHA);
-- no protected path changed, in the net diff or in any single commit; matching ignores case and
-  catches renames and symlinks;
-- `gitleaks`, with its own pinned config, finds no secrets. If it cannot run, nothing is
-  published.
+1. **The ids are well formed:** repo `owner/name`, shift id `[a-z0-9-]{1,64}`, a 40-character
+   lowercase base SHA and a plain branch name, each matched with `\z`-anchored patterns (in .NET
+   `$` also matches before a trailing newline).
+2. **The repo is on the Gatekeeper's own allow-list** (`Gatekeeper:AllowedRepos`), whatever the
+   request says.
+3. **The base is real:** a fresh bare clone of the remote base branch (no checkout, no
+   submodules) contains the base SHA and the SHA is on that branch.
+4. **The bundle holds exactly one ref,** `refs/heads/nightshift/<shift-id>`: no tags, notes or
+   other refs. `git bundle verify` passes and the fetch into `refs/nightshift-incoming/*` passes
+   `transfer.fsckObjects` and `fetch.fsckObjects`.
+5. **The head descends from the base** and has between 1 and `max_commits` commits.
+6. **`result.json` parses and agrees with the Dispatcher on the base SHA.** Nothing else from it
+   is trusted; only its summary text is used, sanitised. An unparseable file is refused.
+7. **The contract is read from the base SHA** with `RepoContract`. A missing or invalid
+   `.nightshift.yml` (including a malformed `protected` section) refuses every push.
+8. **No protected path is touched,** in the net diff (`git diff-tree -M`, both sides of a
+   rename) and in every commit against each of its parents, so a change that a later commit
+   reverts is still caught. Gitlinks (submodules) are refused anywhere. A symlink whose target
+   resolves into a protected path, or into a folder holding one, is refused. A mode change or a
+   deletion of a protected path is a touch like any other. `ProtectedPaths` is pure and holds the
+   default list; see [CONTRIBUTING](../CONTRIBUTING.md#nightshiftyml-the-repo-contract) for the
+   contract's `add` and `allow`.
+9. **`gitleaks` finds no secrets** in the patches `base..head` or in the commit messages, using
+   the Gatekeeper's own pinned `gitleaks.toml` (never a config from the repo or the head). If
+   gitleaks cannot run, the answer is a refusal: "not publishing unscanned changes".
 
-It then pushes `nightshift/<shift-id>` without force, only if the branch is new, and opens a
-draft PR with `maintainer_can_modify=false`. The body has `Resolves #N`, the agent's summary marked
-as untrusted and sanitised (no `@mentions`, no closing keywords, length-capped), and a
-`Nightshift-Shift: <id>` line. Git runs with hooks off.
+Matching ignores case (full Unicode folding, so the Kelvin sign and the long s fold too),
+invisible format characters, `./`, `//`, backslashes, full-width letters and the trailing dots or
+spaces Windows drops.
+
+Then `Publisher` checks the remote branch. If `nightshift/<shift-id>` does not exist, it pushes
+`refs/nightshift-incoming/<id>:refs/heads/nightshift/<id>` with no force. If it exists at the same
+commit it is reused (a retry); at another commit the request is refused. It asks GitHub for a draft
+PR through `IPullRequests` (Octokit: `Draft = true`, `MaintainerCanModify = false`), reusing an open
+PR for the same head. The title is `Nightshift: resolve #<n>` and never contains agent text. The
+body has `Resolves #<n>`, the agent summary in a labelled fence (sanitised: invisible characters
+removed, `@mentions` broken with a zero-width space, closing keywords for other issues removed,
+code fences defused, capped at 4000 characters), the commit list with sanitised subjects, and a
+final `Nightshift-Shift: <id>` line. There is no merge, close, force or branch-delete code; a test
+scans the source for those words.
+
+Git runs through one wrapper (`SafeGit`): no system or user config, no prompts, `core.hooksPath` set
+to an empty folder, `protocol.allow=never` with only the remote's own scheme (`file` or `https`) let
+back in, and the write token only through a credential helper that reads an environment variable.
+The token is never in an argument or a URL, and it is scrubbed from any git output.
+
+**The service** (`Program.cs`) has `POST /v1/publish` and `GET /livez`, on `127.0.0.1:7171` by
+default. The request is `multipart/form-data` with a `metadata` JSON part (`shift_id`, `repo`,
+`base_ref`, `base_sha`, `issue_number`, `attempt`) and two files, `bundle` (cap 50 MiB) and `result`
+(cap 256 KiB). It needs `Authorization: Bearer <NIGHTSHIFT_GATE_KEY>`, compared in constant time;
+a missing or wrong key is a bare 401, and the service will not start without the key. It answers
+`{"verdict": "accepted" | "refused", "reasons": [...], "head_sha": ..., "pr_url": ...}`. A refusal is
+a 200: it is the Gatekeeper's answer, not an error. A 413 means a part was too large, and a 503
+means something outside the bundle failed (the remote could not be cloned, say), nothing was stored
+and the caller may retry. The outcome is stored per `(shift_id, attempt)`, so a retried request
+gets the same answer; the store is in memory until slice 3.
+
+**How the Dispatcher will call it (slice 3).** After the container stops, the Dispatcher extracts
+`shift.bundle` and `result.json` (regular files, size caps), and sends one `POST /v1/publish` over
+the `gate` network with the key and the metadata from its database, never from `result.json`. On
+`accepted` it records the PR URL; on `refused` it records the reasons and does not retry the same
+attempt; on 503 it retries with the same attempt. The Dispatcher needs no GitHub write access.
+
+**Not built yet:** the Postgres verdict store (slice 3), the Dispatcher client, the compose
+service and `gate` network (slice 4), and any run against real GitHub.
 
 ## Host mode and sandbox mode
 
@@ -374,13 +430,13 @@ exist yet; they arrive with the Dispatcher (slice 3).
 
 ## What is not built
 
-Everything except slice 1 (see [What runs today](#what-runs-today-host-mode-slice-1)). The rows
+Everything except slices 1 and 2 (see [What runs today](#what-runs-today-host-mode-slice-1) and [the Gatekeeper](#the-gatekeepers-checks)). The rows
 are in build order; the slices are in the [v0 plan](superpowers/plans/2026-12-04-nightshift-v0.md).
 
 | Not built | Owner |
 |---|---|
 | Workbench spike: does the Claude CLI run in a locked-down container on Docker Desktop for Windows | Slice 1b |
-| Gatekeeper: bundle verification, protected-path matcher, gitleaks, push, draft PR | Slice 2 |
+| Gatekeeper: Postgres verdict store, the Dispatcher's client for it, its compose service and `gate` network (the Gatekeeper itself is built, slice 2) | Slices 3 and 4 |
 | Queue: migrations, claims, caps, dedupe | Slice 3 |
 | Dispatcher: readiness, clone without checkout, pulling output | Slice 3 (with a fake sandbox) |
 | `nightshift enqueue` | Slice 3 |
@@ -397,6 +453,26 @@ are in build order; the slices are in the [v0 plan](superpowers/plans/2026-12-04
 | Egress proxy, other agent adapters, Kubernetes, judges | [Roadmap](roadmap/README.md), not scheduled |
 
 ## Not verified
+
+Slice 2 (the Gatekeeper) was tested with real git against local `file://` bare repos, a fake
+scanner and a fake `IPullRequests`.
+
+- **A real GitHub push and draft PR.** The `https` path (credential helper reading
+  `NIGHTSHIFT_GIT_TOKEN`), `OctokitPullRequests` (the `NewPullRequest` and `PullRequestRequest`
+  fields, `Draft`, `MaintainerCanModify`) and the write token's scopes have never run against GitHub.
+- **The real gitleaks.** It is not installed on the machine this was built on, and nothing was
+  downloaded. The flags (`gitleaks git --log-opts`, `gitleaks dir`, `--config`, `--redact`,
+  `--no-banner`, `--exit-code 2`, `--report-format json`, `--report-path`) are from knowledge of v8.19
+  and later, not checked. The integration test is skipped without gitleaks on PATH
+  (`Category=Tool`). Until it has run once, treat the scan as unproven, though a failure to run it
+  refuses rather than passes.
+- **Unicode folding is by hand.** The runtime is in invariant-globalization mode, where string
+  normalisation is not available, so folding is upper-then-lower case, a small table (long s, dotless
+  i, Kelvin sign and a few more) and the full-width block. It is not the full Unicode `CaseFolding.txt`.
+  Windows 8.3 short names and NTFS alternate data streams are not modelled.
+- **Environment inheritance.** git children inherit the Gatekeeper's whole environment
+  (`GIT_DIR`-style variables are not cleared). The write token is in that environment, though git
+  never prints it and hooks are off.
 
 Slice 1 was tested with a fake `claude` script and real git, not with the real CLI. The owner runs
 the one real end-to-end check ([README](../README.md#try-it-host-mode)).

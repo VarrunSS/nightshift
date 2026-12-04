@@ -4,6 +4,16 @@
     <ProjectReference Include="..\Nightshift.Core\Nightshift.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Octokit" Version="14.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The Gatekeeper's own pinned gitleaks config, next to the binaries. -->
+    <Content Include="gitleaks.toml" CopyToOutputDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="Nightshift.Tests" />
+  </ItemGroup>
+
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>

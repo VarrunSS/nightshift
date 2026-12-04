@@ -1,0 +1,10 @@
+# The Gatekeeper's own gitleaks config (ADR 0003). It is pinned here, in the Gatekeeper's source,
+# and is the only config the Gatekeeper ever passes to gitleaks. A .gitleaks.toml or .gitleaksignore
+# in the repo being scanned (including one the agent just added) is never read.
+#
+# It extends gitleaks' built-in rules and adds no allowlist: nothing the scanned repo says can
+# excuse a finding.
+title = "Nightshift Gatekeeper"
+
+[extend]
+useDefault = true

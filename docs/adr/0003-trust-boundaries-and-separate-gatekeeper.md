@@ -82,6 +82,26 @@ else.
 | Dashboard visitor (another site in the browser) | Loopback bind | CSRF and DNS rebinding: Host allow-list, per-install token, no CORS, JSON-only POSTs (7) |
 | Host mode | None: the agent runs as the user | `run-local` only (5) |
 
+## Amended (2026-12-04, slice 2)
+
+Building the Gatekeeper changed these details. The decision and the threat table stand.
+
+- **Idempotent retries.** "Pushes only if the branch is new" became: if `nightshift/<shift-id>`
+  already exists on the remote at the verified head it is reused (a retry after a failed PR call),
+  and at any other commit the request is refused. The push never forces either way. Outcomes are
+  stored per `(shift, attempt)`.
+- **Contract required.** A base commit with no `.nightshift.yml`, or an invalid one, refuses every
+  push, because the protected list and the commit limit cannot be known.
+- **`result.json` is stricter than "for display only".** It must parse and state the same
+  `base_sha` as the Dispatcher's record, or the request is refused. Its summary is the only field
+  used, and it is sanitised.
+- **Root commits and gitlinks.** A commit with no parent inside the range, and any submodule
+  (gitlink) change anywhere, are refused.
+- **Default protected list.** `.claude`, `.husky`, `.githooks` and the lint, format and CI files
+  match at any depth, not only at the repo root, which is wider than the CONTRIBUTING text implies.
+- **Scan scope.** gitleaks runs over both the patches and the commit messages, with the
+  Gatekeeper's pinned config only.
+
 ## Consequences
 
 - More moving parts than one worker: a second service, a `gate` network and a key to keep. In
@@ -98,11 +118,15 @@ else.
 
 ## Not verified
 
-None of this is built, so none of it has been tested.
+Slice 2 built the Gatekeeper's part and tested it against local bare repos (see the amendment
+above and [design.md](../design.md#not-verified)). The rest is not built, so none of it has been
+tested.
 
 - The exact Claude Code flag and setting names (`--setting-sources`, `--strict-mcp-config`,
   `allowManagedHooksOnly`) for the pinned CLI version.
 - Whether `claude setup-token` tokens can be scoped or revoked per device.
 - Whether a GitHub App, a machine user or an owner PAT is the right write identity. An owner PAT
   makes the owner the author of every PR, and the owner can bypass rulesets.
+- That the Gatekeeper's `https` push, Octokit draft PR and real gitleaks flags work (slice 2 used
+  local `file://` remotes, a fake scanner and a fake GitHub).
 - That the hardening floor holds on Docker Desktop for Windows (slice 1b spikes this).
