@@ -4,16 +4,17 @@ A self-hosted harness that takes a GitHub issue a human has labelled, has a codi
 it unattended inside a locked-down container, and opens a **draft** pull request for a human to
 review. It never merges and never force-pushes, and it treats issue text as untrusted input.
 
-> **Status: v0, pre-1.0, slice 2: one shift runs in host mode, and the Gatekeeper exists.**
+> **Status: v0, pre-1.0, slice 3: host mode runs one shift; the Gatekeeper, the queue and the Dispatcher are built but not yet run together for real.**
 > `npx task run-local` runs Claude Code on your own login against a local repo and an issue file,
 > rehearses the repo's pre-push hooks and writes a patch and a bundle. It is **not a sandbox** and
 > has not yet been run against the real `claude` (see [Try it](#try-it-host-mode)). The
 > Gatekeeper (`src/Nightshift.Gatekeeper/`) verifies a bundle (one branch, descends from the
 > recorded base, commit count, protected paths, gitleaks) and opens a draft PR. It is tested against
 > local bare repos with a fake scanner and a fake GitHub; it has **not** pushed to real GitHub or run
-> the real gitleaks. Nothing calls it yet: there is still no queue, no Dispatcher, no workbench
-> container and no dashboard. Everything in [docs/design.md](docs/design.md) outside "What runs
-> today" and "The Gatekeeper's checks" is the plan, not the behaviour.
+> the real gitleaks. The Postgres queue and the Dispatcher (readiness, safe clone, Gatekeeper
+> hand-off) are built and tested end to end with a fake sandbox, but the Dispatcher cannot run as a
+> process until the Docker workbench backend lands in slice 4. There is no webhook, poller or
+> dashboard yet. [docs/design.md](docs/design.md) says what is built and what is still the plan.
 
 See [docs/design.md](docs/design.md) for how it is meant to work and what is not built, and
 [CONTEXT.md](CONTEXT.md) for the versions and the glossary.
@@ -127,17 +128,18 @@ Directories marked *(planned)* do not exist yet. "Placeholder" means a project w
 ```
 nightshift/
 ├── src/
-│   ├── Nightshift.Core/        # repo contract parser, shift input/result types, git runner
-│   ├── Nightshift.Queue/       # Postgres queue: migrations, claims (placeholder)
-│   ├── Nightshift.Sandbox/     # ISandbox, host and Docker backends (placeholder)
-│   ├── Nightshift.Dispatcher/  # claims shifts, checks readiness, starts workbenches (placeholder)
+│   ├── Nightshift.Core/        # repo contract, platform config, credential references, shift types
+│   ├── Nightshift.Queue/       # Postgres queue: migrations, capped claims, leases, events
+│   ├── Nightshift.Sandbox/     # ISandbox, FakeSandbox, output archive reader (Docker backend: slice 4)
+│   ├── Nightshift.Dispatcher/  # claims shifts, checks readiness, clones, hands off to the Gatekeeper
 │   ├── Nightshift.Gatekeeper/  # verifies a bundle, pushes, opens the draft PR (built, slice 2)
 │   ├── Nightshift.Api/         # webhook and the dashboard's REST and SSE (placeholder)
-│   └── Nightshift.Cli/         # the `nightshift` command: `run-local` (host mode), a doctor stub
-├── tests/Nightshift.Tests/     # xUnit: contract parser, CLI options, issue file, shift id, the Gatekeeper
+│   └── Nightshift.Cli/         # the `nightshift` command: `run-local` (host mode), `enqueue`
+├── tests/Nightshift.Tests/     # xUnit: contract parser, CLI, the Gatekeeper
+├── tests/Nightshift.Dispatch.Tests/ # xUnit: queue (real Postgres), config, readiness, Dispatcher
 ├── agent-host/                 # TypeScript: prompt, claude-code adapter, rehearsal, guard hook
 ├── dashboard/                  # Angular app (scaffold)
-├── images/workbench/           # workbench Dockerfile (planned)
+├── images/workbench/           # workbench Dockerfile (spike, slice 1b)
 ├── deploy/                     # compose stack (planned)
 ├── scripts/                    # doctor.sh, check-commit-msg.sh
 ├── nightshift.yml              # platform config: limits, credentials, workbenches (not parsed yet)

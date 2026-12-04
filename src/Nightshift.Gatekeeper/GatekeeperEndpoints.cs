@@ -34,6 +34,33 @@ public static partial class GatekeeperEndpoints
     {
         app.MapGet("/livez", () => Results.Ok());
         app.MapPost("/v1/publish", PublishAsync);
+        app.MapGet("/v1/verdict/{shiftId}/{attempt:int}", GetVerdictAsync);
+    }
+
+    // The Dispatcher's reaper asks this for a shift whose lease expired while it was being gated, so
+    // it settles the shift from what the Gatekeeper decided instead of running it again. "none" means
+    // nothing is stored for that attempt.
+    private static async Task<IResult> GetVerdictAsync(
+        string shiftId,
+        int attempt,
+        HttpContext http,
+        IOptions<GatekeeperOptions> options,
+        IVerdictStore store)
+    {
+        if (!IsAuthorized(http.Request.Headers.Authorization.ToString(), options.Value.GateKey))
+        {
+            return Results.StatusCode(StatusCodes.Status401Unauthorized);
+        }
+
+        if (!Core.ShiftId.IsValid(shiftId) || attempt < 1)
+        {
+            return Results.BadRequest(new { error = "a valid shift id and an attempt of at least 1 are required" });
+        }
+
+        var outcome = await store.GetAsync(shiftId, attempt, http.RequestAborted);
+        return outcome is null
+            ? Results.Json(new PublishResponse("none", [], null, null), Json)
+            : Results.Json(new PublishResponse(outcome.Verdict, outcome.Reasons, outcome.HeadSha, outcome.PrUrl), Json);
     }
 
     private static async Task<IResult> PublishAsync(

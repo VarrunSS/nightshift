@@ -253,17 +253,17 @@ Gatekeeper.
 | Piece | Where | Holds | State |
 |---|---|---|---|
 | Repo contract parser, `ShiftInput`/`ShiftResult`, issue file, shift id, git runner | `src/Nightshift.Core/` | nothing | built (slice 1) |
-| Queue: migrations, claims, caps | `src/Nightshift.Queue/` | the queue's database access | placeholder |
-| `ISandbox`, host and Docker backends | `src/Nightshift.Sandbox/` | Docker API access | placeholder |
-| Dispatcher | `src/Nightshift.Dispatcher/` | GitHub **read** token, gate key | placeholder |
+| Queue: migrations, claims, caps, leases, events | `src/Nightshift.Queue/` | the queue's database access | built (slice 3) |
+| `ISandbox`, `FakeSandbox`, output archive reader; Docker backend | `src/Nightshift.Sandbox/` | Docker API access | abstraction built (slice 3); Docker backend slice 4 |
+| Dispatcher: readiness, safe clone, Gatekeeper client, shift loop, reaper | `src/Nightshift.Dispatcher/` | GitHub **read** token, gate key | built (slice 3), not runnable until slice 4 |
 | Gatekeeper | `src/Nightshift.Gatekeeper/` | GitHub **write** token, gate key | built (slice 2), not yet run against real GitHub |
 | Api: webhook, REST, SSE | `src/Nightshift.Api/` | webhook secret | placeholder |
-| CLI: `nightshift run-local` (and a `doctor` stub) | `src/Nightshift.Cli/` | nothing | `run-local` built (slice 1); `enqueue` not built |
+| CLI: `nightshift run-local`, `nightshift enqueue` (and a `doctor` stub) | `src/Nightshift.Cli/` | queue connection | built (slices 1 and 3) |
 | Agent host: prompt, adapter, rehearsal, guard hook | `agent-host/` | model credential | built (slice 1), host mode only |
 | Dashboard | `dashboard/` | nothing | Angular scaffold |
-| Workbench image | `images/workbench/` | | planned |
+| Workbench image | `images/workbench/` | | spike built (slice 1b), not published |
 | Compose stack | `deploy/` | | planned |
-| Platform config | `nightshift.yml` | credential references | written, not parsed |
+| Platform config | `nightshift.yml` | credential references | parsed by `PlatformConfig` (slice 3) |
 | Repo contract (this repo's own) | `.nightshift.yml` | | written; parsed by `RepoContract` |
 
 ## Trust boundaries
@@ -318,14 +318,72 @@ and without any variable whose name matches `TOKEN`, `SECRET`, `KEY` or `PASSWOR
 feedback and in `result.json`. The agent itself does get your environment, because in host mode it
 needs your login.
 
-## The queue
+## The queue and the Dispatcher (slice 3)
 
-Postgres is the queue ([ADR 0002](adr/0002-postgres-queue-with-skip-locked.md)). A claim takes a
-transaction-level advisory lock, then picks one row with `FOR UPDATE SKIP LOCKED` while checking
-the caps in the same statement. A shift's length is never held in a transaction: a 90-second lease
-renewed by a 20-second heartbeat marks it alive, and `attempt` fences a stale worker. A unique
-partial index allows one active shift per `(repo, issue)`. When the subscription hits a rate
-limit, the account is paused until the reset time, within a bound.
+Built, and tested against a real Postgres in Docker, but never run as a process: there is no sandbox
+backend until slice 4, so `Nightshift.Dispatcher` refuses to start outside the `Testing` environment
+("no sandbox backend configured"). The end-to-end tests drive the Dispatcher directly with a
+`FakeSandbox`.
+
+**Platform config.** `nightshift.yml` is parsed strictly by `Nightshift.Core.Config.PlatformConfig`:
+unknown keys are refused, every problem is reported at once, sizes are `KiB`/`MiB`/`GiB` only and
+durations look like `90s`, `20m`, `336h`. `credentials` is a flat `NAME: reference` map. A workbench
+may list only names from that map, and never `NIGHTSHIFT_GITHUB_READ_TOKEN`,
+`NIGHTSHIFT_GITHUB_WRITE_TOKEN` or `NIGHTSHIFT_GATE_KEY`. An image must be pinned by digest; a
+`<placeholder>` loads but marks the workbench unusable, and a shift on it fails with that reason (the
+`claude` workbench is a placeholder until slice 4 publishes the image).
+
+**Credential references.** `env:NAME`, `file:/path` (one trailing newline trimmed, over 64 KiB
+refused) and `user-secrets:KEY`. Errors name the reference, never a value, and an invalid reference
+is not echoed, because it may be a pasted secret. `SecretScrubber` removes every resolved value of 8
+characters or more from what is stored.
+
+**The queue** ([ADR 0002](adr/0002-postgres-queue-with-skip-locked.md)). A claim is one statement
+under a transaction-level advisory lock with `FOR UPDATE SKIP LOCKED`, so the global, per-repo and
+per-account caps are exact, not approximate. `ConcurrencyTests` proves it: 8 claimers over 30
+shifts in 6 repos and 3 accounts, checked at every claim, and a control test that removes the lock
+shows the same check catches an overshoot. A shift is never held in a transaction: a 90-second lease
+renewed every 20 seconds marks it alive, `attempt` fences a stale worker, and a reaper requeues an
+expired shift with backoff (30 seconds doubling to 15 minutes) up to 3 attempts. One active shift
+per `(repo, issue)` and one shift per label event are unique indexes. The account a shift spends is
+its workbench's model credential name, so two workbenches on one subscription share its cap and its
+pauses. A rate-limited shift pauses the account (at most 6 hours) and is requeued without using up
+an attempt.
+
+**One shift, in order.** Claim, then:
+
+1. Check the workbench is known, usable and runs an agent.
+2. Read the issue fresh with the read token, and run the readiness check: the repo is allow-listed,
+   the issue is open, not a pull request, carries `nightshift:ready`, has a label event, and was not
+   edited after that event. Otherwise the shift is `skipped` with the reason.
+3. Refuse a `trust: sandbox` repo when only host mode is available.
+4. Bare, shallow clone of the base branch (`--bare --depth 50 --single-branch`), with hooks and git
+   config files off and the token given only through a credential helper reading an environment
+   variable. The base SHA is recorded in the queue before anything runs, and the contract is parsed
+   from that commit. Nothing from the repo is executed here.
+5. Build `input.json` from the same issue read that passed readiness, and run the sandbox with only
+   that workbench's credentials.
+6. Pull the output back as a tar: `OutputArchiveReader` keeps only regular files named
+   `result.json` (256 KiB), `shift.bundle` (50 MiB), `transcript.jsonl` (50 MiB, cut and flagged)
+   and `changes.patch` (10 MiB). A link, device, FIFO, path traversal or duplicate refuses the whole
+   archive.
+7. Parse `result.json` strictly. Its shift id and base SHA must equal the recorded ones, or the shift
+   fails and the Gatekeeper is never called.
+8. `changes`: mark `gating` and call the Gatekeeper; succeed with the PR URL or fail with its
+   reasons. A 503, 5xx, 429 or network error is retried 3 times. `no_changes` succeeds; `failed`
+   fails.
+
+A heartbeat that finds the lease lost, or a cancel request, cancels the sandbox run; a cancel is
+ignored once the shift is gating, so it cannot interrupt a publish. A shift whose lease expires while
+gating is not rerun: the reaper asks the Gatekeeper `GET /v1/verdict/{shift_id}/{attempt}` and settles
+it from the stored verdict. Transcripts are stored scrubbed under
+`Dispatcher:DataDir/transcripts/` (default `%LOCALAPPDATA%/nightshift`), with an event recording the
+path. Every step appends an event to the shift's timeline.
+
+**Queueing by hand.** `npx task db-up` starts Postgres on `127.0.0.1:5433` (pinned digest, password
+from `.env`). `nightshift enqueue --repo owner/name --issue N [--workbench claude] [--base main]`
+reads `NIGHTSHIFT_DB`, applies migrations and queues the issue. It exits 0 when queued, 3 for a
+duplicate and 2 for a setup error.
 
 ## The rehearsal
 
@@ -435,24 +493,27 @@ are in build order; the slices are in the [v0 plan](superpowers/plans/2026-12-04
 
 | Not built | Owner |
 |---|---|
-| Workbench spike: does the Claude CLI run in a locked-down container on Docker Desktop for Windows | Slice 1b |
-| Gatekeeper: Postgres verdict store, the Dispatcher's client for it, its compose service and `gate` network (the Gatekeeper itself is built, slice 2) | Slices 3 and 4 |
-| Queue: migrations, claims, caps, dedupe | Slice 3 |
-| Dispatcher: readiness, clone without checkout, pulling output | Slice 3 (with a fake sandbox) |
-| `nightshift enqueue` | Slice 3 |
+| Gatekeeper: a durable verdict store (today it is in memory, so a restart forgets verdicts), its compose service and the `gate` network | Slice 4 |
 | `HardeningPolicy`, `DockerSandbox`, workbench image, reaper | Slice 4 |
 | Exposure test (what a shift can see and reach) | Slice 4 |
 | First real GitHub run, in sandbox mode | Slice 4 |
-| Credential reference resolution (`env:`, `file:`, `user-secrets:`). The fail-closed check itself is built. | Slice 4 |
+| Wiring credential resolution into a running stack (the resolver is built, slice 3) | Slice 4 |
 | Guard hook installed as managed settings in the workbench image (slice 1 passes it with `--settings`) | Slices 1b and 4 |
 | Webhook intake with HMAC, poller fallback, the Api listener split | Slice 5 |
 | Dashboard authentication | Slice 5 |
 | Dashboard pages, REST and SSE | Slice 6 |
 | Evals with held-out tests | Slice 7 |
-| `nightshift.yml` loader | Slice 3 |
 | Egress proxy, other agent adapters, Kubernetes, judges | [Roadmap](roadmap/README.md), not scheduled |
 
 ## Not verified
+
+- Slice 3: `GitHubIssueReader` has only met canned responses, not live GitHub: whether `lastEditedAt`
+  moves on a title edit, and whether the last 20 timeline events are enough on a busy issue (an
+  older label event skips the shift as "no recent event"). The token credential helper over real
+  https, and the 90-second lease across laptop sleep, are untested.
+- Slice 1b: the workspace tmpfs must be mounted `exec`, or git silently skips the repo's hooks (the
+  rehearsal now fails closed on that). Whether `exec` on `/workspace` is acceptable is for the slice 4
+  exposure test to show.
 
 Slice 2 (the Gatekeeper) was tested with real git against local `file://` bare repos, a fake
 scanner and a fake `IPullRequests`.

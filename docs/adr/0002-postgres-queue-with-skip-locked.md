@@ -7,6 +7,20 @@ Accepted (2026-12-04). Amended the same day after the
 a heartbeat, and `gating` in the one-active index. Related:
 [ADR 0003](0003-trust-boundaries-and-separate-gatekeeper.md), amendment 10.
 
+Amended (slice 3): the schema is built (`src/Nightshift.Queue/Migrations/0001_init.sql`) and differs from
+the sketch below in these ways. Tables are `shifts`, `accounts` (pause), `repo_caps` (optional per-repo
+cap) and `shift_events`. `labelled_at` is replaced by `label_event_id` (nullable; unique with repo and
+issue, so a repeated label event is a duplicate, and shifts queued by the CLI have none). Added columns:
+`base_ref`, `source`, `not_before` (backoff and rate-limit delays), `cancel_requested`, `claimed_by`,
+`pr_url`, `rate_limit_requeues`. A rate-limited requeue raises `rate_limit_requeues` instead of lowering
+`attempt`, so the fencing token only moves forward; the attempt limit counts `attempt - rate_limit_requeues`.
+Fencing is on (id, claimed_by, attempt). Expired leases of `running` shifts are requeued with an exponential
+backoff (30 s doubling, at most 15 min) or failed at the limit; expired `gating`/`publishing` shifts are not
+requeued but reported, and the Dispatcher asks the Gatekeeper for its stored verdict first. The claim is
+one statement under `pg_advisory_xact_lock` and the three caps are exact (tested with 8 concurrent
+claimers). `publishing` exists and is fenced but the Dispatcher does not use it yet: the Gatekeeper
+verifies and publishes in one call, so a shift goes `running`, `gating`, final.
+
 ## Context
 
 Nightshift needs a queue with four properties: one active shift per issue, caps on how many run at

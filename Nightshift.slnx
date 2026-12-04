@@ -9,6 +9,7 @@
     <Project Path="src/Nightshift.Sandbox/Nightshift.Sandbox.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Nightshift.Dispatch.Tests/Nightshift.Dispatch.Tests.csproj" />
     <Project Path="tests/Nightshift.Tests/Nightshift.Tests.csproj" />
   </Folder>
 </Solution>

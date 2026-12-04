@@ -1,7 +1,18 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\Nightshift.Core\Nightshift.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="dbup-postgresql" Version="7.0.1" />
+    <PackageReference Include="Npgsql" Version="11.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- DbUp reads the migrations from the assembly, in name order. -->
+    <EmbeddedResource Include="Migrations\*.sql" />
+    <InternalsVisibleTo Include="Nightshift.Dispatch.Tests" />
   </ItemGroup>
 
   <PropertyGroup>

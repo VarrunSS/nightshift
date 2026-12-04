@@ -4,6 +4,9 @@
 # Bash and PowerShell on Windows; the shell scripts are called through `bash`.
 version: "3"
 
+# POSTGRES_PASSWORD for db-up comes from the gitignored .env (see .env.example).
+dotenv: [".env"]
+
 tasks:
   default:
     desc: List the tasks
@@ -67,6 +70,19 @@ tasks:
     desc: "Run one shift in host mode: npx task run-local -- --repo <path> --issue <file> (not a sandbox)"
     cmds:
       - dotnet run --project src/Nightshift.Cli -- run-local {{.CLI_ARGS}}
+
+  db-up:
+    desc: Start the local queue database (Postgres 17, 127.0.0.1:5433, password from .env POSTGRES_PASSWORD)
+    preconditions:
+      - sh: test -n "$POSTGRES_PASSWORD"
+        msg: set POSTGRES_PASSWORD in .env first (copy .env.example)
+    cmds:
+      - docker run -d --name nightshift-postgres --restart unless-stopped -e POSTGRES_PASSWORD -e POSTGRES_DB=nightshift -p 127.0.0.1:5433:5432 -v nightshift-pgdata:/var/lib/postgresql/data postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+
+  db-down:
+    desc: Stop and remove the local queue database container (the data volume is kept)
+    cmds:
+      - docker rm -f nightshift-postgres
 
   test:
     desc: Run every test, including the ones that need Docker

@@ -1,8 +1,10 @@
 # Nightshift platform configuration.
 #
-# NOTHING PARSES THIS FILE YET. Slice 0 is a skeleton; the loader arrives with the Dispatcher
-# (slice 3) and the workbench profiles are enforced in slice 4. The file records the intended
-# shape so the design can be reviewed, and each value says why it is what it is.
+# The Dispatcher parses this file strictly at start-up (slice 3): an unknown key, a bad size or
+# duration, a credential name that is not defined or a GitHub token listed for a workbench stops
+# it, and every problem is reported at once. Sizes are written in KiB, MiB or GiB and durations
+# as 90s, 20m or 336h. The Docker backend enforces the workbench profiles in slice 4. Each value
+# says why it is what it is.
 #
 # This is the platform's config, owned by whoever runs Nightshift. It is not the repo contract
 # (`.nightshift.yml`, with a leading dot), which lives in each target repo. Nothing an issue,
@@ -28,7 +30,8 @@ limits:
 #     - name: owner/name          # the repo
 #       base: main                # the branch shifts start from (default: main)
 #       workbench: claude         # which profile below runs the shift (default: claude)
-#       trust: owner              # who may label issues: owner | collaborators
+#       trust: owner              # sandbox (default): the agent must run in a Docker sandbox;
+#                                 # owner: host mode is acceptable because only you label issues
 poller:
   cron: "*/5 * * * *"
   repos: []
@@ -40,25 +43,24 @@ poller:
 #   user-secrets:KEY   the .NET user-secrets store, for development only
 # A vault reference may be added later. Never put a value here.
 credentials:
-  references:
-    # The model credential. Generate it once with `claude setup-token` (Claude subscription).
-    # Only a workbench receives it, and only if its profile lists it.
-    CLAUDE_CODE_OAUTH_TOKEN: env:CLAUDE_CODE_OAUTH_TOKEN
-    # Read-only: the Dispatcher uses it to re-read issues and clone. No workbench gets it.
-    NIGHTSHIFT_GITHUB_READ_TOKEN: env:NIGHTSHIFT_GITHUB_READ_TOKEN
-    # Write: held by the Gatekeeper alone. Fine-grained, limited to the allow-listed repos,
-    # with contents and pull requests access only (ADR 0003, amendment 8).
-    NIGHTSHIFT_GITHUB_WRITE_TOKEN: env:NIGHTSHIFT_GITHUB_WRITE_TOKEN
-    # Shared by the Dispatcher and the Gatekeeper, so only the Dispatcher can hand over a bundle.
-    NIGHTSHIFT_GATE_KEY: env:NIGHTSHIFT_GATE_KEY
+  # The model credential. Generate it once with `claude setup-token` (Claude subscription).
+  # Only a workbench receives it, and only if its profile lists it.
+  CLAUDE_CODE_OAUTH_TOKEN: env:CLAUDE_CODE_OAUTH_TOKEN
+  # Read-only: the Dispatcher uses it to re-read issues and clone. No workbench gets it.
+  NIGHTSHIFT_GITHUB_READ_TOKEN: env:NIGHTSHIFT_GITHUB_READ_TOKEN
+  # Write: held by the Gatekeeper alone. Fine-grained, limited to the allow-listed repos,
+  # with contents and pull requests access only (ADR 0003, amendment 8).
+  NIGHTSHIFT_GITHUB_WRITE_TOKEN: env:NIGHTSHIFT_GITHUB_WRITE_TOKEN
+  # Shared by the Dispatcher and the Gatekeeper, so only the Dispatcher can hand over a bundle.
+  NIGHTSHIFT_GATE_KEY: env:NIGHTSHIFT_GATE_KEY
 
 # A workbench is the fixed shape a shift runs in. It comes from this file only. The Docker
 # backend refuses to start a workbench that breaks the hardening floor in ADR 0003: non-root user,
 # no capabilities, read-only root, limits set, image pinned by digest.
 workbenches:
   claude:
-    # Which agent adapter drives the agent CLI inside (ADR 0004).
-    adapter: claude-code
+    # Which agent adapter drives the agent CLI inside (ADR 0004): claude-code, or none.
+    agent: claude-code
     # How the adapter authenticates. `subscription` uses CLAUDE_CODE_OAUTH_TOKEN. The agent host
     # refuses to start if the variables it sees do not match (for example ANTHROPIC_API_KEY set
     # in this mode), so a shift cannot silently bill a different account.

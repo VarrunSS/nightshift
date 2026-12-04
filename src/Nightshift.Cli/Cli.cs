@@ -8,9 +8,10 @@ public static class Cli
 
         commands:
           run-local   run one shift in host mode against a local git repo and an issue file
+          enqueue     queue one shift in the Postgres queue for the Dispatcher
           doctor      (use `npx task doctor`)
 
-        run `nightshift run-local --help` for the options of run-local.
+        run `nightshift run-local --help` or `nightshift enqueue --help` for the options.
         """;
 
     public static async Task<int> RunAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken)
@@ -43,6 +44,8 @@ public static class Cli
                 }
 
                 return await RunLocalCommand.ExecuteAsync(parsed.Options, stdout, stderr, cancellationToken);
+            case "enqueue":
+                return await EnqueueCommand.RunAsync(args[1..], stdout, stderr, Environment.GetEnvironmentVariable, cancellationToken);
             case "doctor":
                 await stdout.WriteLineAsync("use npx task doctor");
                 return ExitCodes.Success;
@@ -57,10 +60,13 @@ public static class Cli
     }
 }
 
-/// <summary>0 for a shift that finished (changes or none), 1 for a shift that failed, 2 for usage or machinery errors.</summary>
+/// <summary>0 for a shift that finished (changes or none), 1 for a shift that failed, 2 for usage or machinery errors, 3 for a duplicate `enqueue`.</summary>
 public static class ExitCodes
 {
     public const int Success = 0;
     public const int ShiftFailed = 1;
     public const int Machinery = 2;
+
+    /// <summary>`enqueue` found an equal shift already queued or running and queued nothing.</summary>
+    public const int Duplicate = 3;
 }

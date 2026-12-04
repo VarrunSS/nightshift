@@ -219,6 +219,36 @@ public sealed class EndpointTests : IDisposable
     }
 
     [GitFact]
+    public async Task TheStoredVerdictOfAPublishedShiftCanBeLookedUp()
+    {
+        using var world = await GateWorld.CreateAsync();
+        await world.CommitCleanChangeAsync();
+        var pulls = new FakePullRequests();
+        using var client = Authorised(Factory(world, pulls));
+        using var form = Form(Metadata(world), await world.BundleAsync(), Encoding.UTF8.GetBytes(world.ResultJson()));
+        (await client.PostAsync("/v1/publish", form)).EnsureSuccessStatusCode();
+
+        var stored = await client.GetStringAsync($"/v1/verdict/{world.ShiftId}/1");
+        var missing = await client.GetStringAsync($"/v1/verdict/{world.ShiftId}/2");
+
+        using var found = JsonDocument.Parse(stored);
+        Assert.Equal("accepted", found.RootElement.GetProperty("verdict").GetString());
+        Assert.Equal(pulls.Url, found.RootElement.GetProperty("pr_url").GetString());
+        using var none = JsonDocument.Parse(missing);
+        Assert.Equal("none", none.RootElement.GetProperty("verdict").GetString());
+    }
+
+    [Fact]
+    public async Task AVerdictLookupNeedsTheKey()
+    {
+        using var client = Authorised(Factory(), key: null);
+
+        var response = await client.GetAsync("/v1/verdict/local-20261204-101500-abc123/1");
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [GitFact]
     public async Task ARefusedBundleIsAnsweredWithTheReasonsAndNoPrUrl()
     {
         using var world = await GateWorld.CreateAsync();
