@@ -4,16 +4,20 @@ A self-hosted harness that takes a GitHub issue a human has labelled, has a codi
 it unattended inside a locked-down container, and opens a **draft** pull request for a human to
 review. It never merges and never force-pushes, and it treats issue text as untrusted input.
 
-> **Status: v0, pre-1.0, slice 0: skeleton only. Nothing runs end to end yet.** This repo has
-> the solution layout, the tooling, CI and the design docs. There is no queue, no Dispatcher
-> logic, no Gatekeeper, no workbench and no agent host yet. Everything described in
-> [docs/design.md](docs/design.md) as the flow is the plan, not the behaviour. The first working
-> path is slice 1, an agent host that runs Claude on your own login in a local clone.
+> **Status: v0, pre-1.0, slice 1: one shift runs in host mode.** `npx task run-local` runs
+> Claude Code on your own login against a local repo and an issue file, rehearses the repo's
+> pre-push hooks and writes a patch and a bundle. It is **not a sandbox** and has not yet been run
+> against the real `claude` (see [Try it](#try-it-host-mode)). There is still no queue, no
+> Dispatcher, no Gatekeeper, no workbench container, no GitHub integration and no dashboard.
+> Everything in [docs/design.md](docs/design.md) outside "What runs today" is the plan, not the
+> behaviour.
 
 See [docs/design.md](docs/design.md) for how it is meant to work and what is not built, and
 [CONTEXT.md](CONTEXT.md) for the versions and the glossary.
 
 ## What it will do
+
+(Slice 1 does the middle of this, locally: the agent and the rehearsal.)
 
 A human adds the label `nightshift:ready` to an issue. Nightshift queues it, re-checks that the
 issue is still open and still labelled, runs an off-the-shelf coding agent (Claude Code first)
@@ -47,7 +51,45 @@ npx task lint       # dotnet format check and the agent host typecheck
 npx task build      # build the solution, the agent host and the dashboard
 ```
 
-There is no `run` task yet, because there is nothing to run.
+## Try it: host mode
+
+> **Host mode is not a sandbox.** The agent runs as you, on your own `claude` login, with
+> permissions bypassed. It can read and change anything you can. Use it only on a repo and an issue
+> you trust. A guard hook blocks the habit of skipping git hooks; it is not a security boundary.
+
+You need `claude` installed and logged in with your subscription, and **no** `ANTHROPIC_API_KEY`,
+`ANTHROPIC_BASE_URL` or other provider variable in the shell (Nightshift refuses to run if they are
+set, so a run cannot bill another account). Run it from a plain terminal, not from inside another
+Claude Code session.
+
+1. The repo needs a committed [`.nightshift.yml`](CONTRIBUTING.md#nightshiftyml-the-repo-contract)
+   with `setup` and `check` commands. It is read from the commit the shift starts at.
+2. Write the issue as a Markdown file: the first line is `# Title`, the rest is the body.
+3. Build once, then run:
+
+```sh
+npx task build
+npx task run-local -- --repo ../some-repo --issue ./issue.md
+# or: dotnet run --project src/Nightshift.Cli -- run-local --repo ../some-repo --issue ./issue.md
+```
+
+Options: `--number <n>` (the issue number to record, default 0), `--base <ref>` (default: the
+repo's current `HEAD`; uncommitted changes are not included) and `--out <dir>`.
+
+The agent works in a temporary clone on a branch `nightshift/<shift-id>`. Your repo is not
+touched. The output lands in `docs/scratch/shifts/<shift-id>/` (gitignored):
+
+| File | What |
+|---|---|
+| `result.json` | Always written: status (`changes`, `no_changes` or `failed`), reason, commits, the agent's summary, rehearsal attempts, rate-limit info |
+| `transcript.jsonl` | The agent's output, with credentials redacted |
+| `changes.patch` | `git format-patch` of the agent's commits (only if there are commits) |
+| `shift.bundle` | A git bundle with the one branch (only if there are commits) |
+
+Exit code 0 for `changes` and `no_changes`, 1 for `failed`, 2 for a usage or setup problem.
+To read the work, run `git fetch <path>/shift.bundle nightshift/<shift-id>` in your repo, or apply
+the patch with `git am`. How it works, and what has not been verified, is in
+[docs/design.md](docs/design.md#what-runs-today-host-mode-slice-1).
 
 ## Tasks
 
@@ -56,14 +98,15 @@ There is no `run` task yet, because there is nothing to run.
 | `npx task` | List the tasks |
 | `setup` | Install dependencies for the repo, `agent-host/` and `dashboard/`, restore .NET packages, install the git hooks, then run `doctor` |
 | `doctor` | Check this machine's prerequisites; changes nothing |
-| `build` | `dotnet build`, then build the agent host and the dashboard |
+| `build` | `dotnet build`, then build the agent host (`run-local` needs its `dist/`) and the dashboard |
+| `run-local` | Run one shift in host mode: `npx task run-local -- --repo <path> --issue <file>`. Not a sandbox |
 | `test` | `dotnet test`, then the agent host and dashboard tests |
 | `test-short` | The same without the tests tagged `Category=Docker`; what the pre-push hook and CI run |
 | `lint` | `dotnet format --verify-no-changes` and the agent host typecheck |
 
 ## Docs
 
-- [docs/design.md](docs/design.md): how Nightshift is meant to work, and what is not built
+- [docs/design.md](docs/design.md): what runs today, how it is meant to work, and what is not built
 - [CONTEXT.md](CONTEXT.md): versions and the domain glossary
 - [docs/adr/](docs/adr/): architecture decisions (0003 is the trust model)
 - [docs/roadmap/](docs/roadmap/): where it may go next, not yet decided
@@ -76,26 +119,26 @@ There is no `run` task yet, because there is nothing to run.
 
 ## Repo structure
 
-Directories marked *(planned)* do not exist yet.
+Directories marked *(planned)* do not exist yet. "Placeholder" means a project with no code yet.
 
 ```
 nightshift/
 ├── src/
-│   ├── Nightshift.Core/        # domain types, the repo contract parser (placeholder)
+│   ├── Nightshift.Core/        # repo contract parser, shift input/result types, git runner
 │   ├── Nightshift.Queue/       # Postgres queue: migrations, claims (placeholder)
 │   ├── Nightshift.Sandbox/     # ISandbox, host and Docker backends (placeholder)
 │   ├── Nightshift.Dispatcher/  # claims shifts, checks readiness, starts workbenches (placeholder)
 │   ├── Nightshift.Gatekeeper/  # verifies a bundle, opens the draft PR (placeholder)
 │   ├── Nightshift.Api/         # webhook and the dashboard's REST and SSE (placeholder)
-│   └── Nightshift.Cli/         # the `nightshift` command (placeholder)
-├── tests/Nightshift.Tests/     # xUnit; no tests yet
-├── agent-host/                 # TypeScript: runs inside a workbench (one test so far)
+│   └── Nightshift.Cli/         # the `nightshift` command: `run-local` (host mode), a doctor stub
+├── tests/Nightshift.Tests/     # xUnit: contract parser, CLI options, issue file, shift id
+├── agent-host/                 # TypeScript: prompt, claude-code adapter, rehearsal, guard hook
 ├── dashboard/                  # Angular app (scaffold)
 ├── images/workbench/           # workbench Dockerfile (planned)
 ├── deploy/                     # compose stack (planned)
 ├── scripts/                    # doctor.sh, check-commit-msg.sh
 ├── nightshift.yml              # platform config: limits, credentials, workbenches (not parsed yet)
-├── .nightshift.yml             # this repo's own repo contract
+├── .nightshift.yml             # this repo's own repo contract (parsed by Nightshift.Core)
 ├── Taskfile.yml, lefthook.yml  # the task entry point and git hooks
 ├── .github/workflows/ci.yml
 └── docs/

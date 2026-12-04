@@ -3,7 +3,9 @@
 ## Status
 
 Accepted (2026-12-04). Narrowed by [ADR 0003](0003-trust-boundaries-and-separate-gatekeeper.md),
-amendment 5. Credentials are in
+amendment 5. Amended (slice 1): host mode is built as `run-local` starting the agent host as a plain
+child process, not as a `HostSandbox` behind `ISandbox`. Neither exists yet; both arrive with the
+Dispatcher (slice 3). Credentials are in
 [ADR 0004](0004-pluggable-agent-adapters-and-credential-references.md).
 
 ## Context

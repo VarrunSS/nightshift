@@ -45,7 +45,7 @@ tasks:
       - bash scripts/doctor.sh
 
   build:
-    desc: Build the .NET solution, the agent host and the dashboard
+    desc: Build the .NET solution, the agent host (run-local needs its dist/) and the dashboard
     cmds:
       - dotnet build Nightshift.slnx
       - task: build-agent-host
@@ -62,6 +62,11 @@ tasks:
     dir: dashboard
     cmds:
       - npm run build
+
+  run-local:
+    desc: "Run one shift in host mode: npx task run-local -- --repo <path> --issue <file> (not a sandbox)"
+    cmds:
+      - dotnet run --project src/Nightshift.Cli -- run-local {{.CLI_ARGS}}
 
   test:
     desc: Run every test, including the ones that need Docker

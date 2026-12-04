@@ -127,8 +127,11 @@ protected:                     # optional
 max_commits: 5                 # optional: most commits the agent may make
 ```
 
-- `version` must be `1`. `commands.setup` and `commands.check` are required. A missing or
-  malformed file makes Nightshift skip the issue and record why.
+- `version` must be `1`. `commands.setup` and `commands.check` are required. Other
+  `commands.*` keys (`lint`, `build` and so on) are free-form hints that go into the prompt.
+  Every command is a string. `max_commits` is 1 to 50 and defaults to 20. Unknown keys, a file
+  over 64 KiB and any other violation are refused, and every problem is reported at once. A missing
+  or malformed file makes Nightshift refuse the shift and say why.
 - The repo's own git hooks are the gate: `setup` installs them, and the rehearsal runs the
   pre-push hook. `check` is a fast loop the agent may run between commits. Nightshift never treats
   it as the gate.
@@ -140,8 +143,9 @@ max_commits: 5                 # optional: most commits the agent may make
   `add` wins over `allow`.
 - Tests are not protected by default. Add the ones that judge your code.
 
-None of this is parsed yet; the parser is part of `Nightshift.Core` and lands with the Gatekeeper
-(slice 2).
+`RepoContract` in `Nightshift.Core` parses it, and `nightshift run-local` reads it from the base
+commit with `git show`. The `protected` lists are parsed and validated but nothing enforces them
+until the Gatekeeper (slice 2).
 
 ## Signed commits
 

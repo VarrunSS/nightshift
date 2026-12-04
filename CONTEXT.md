@@ -11,8 +11,9 @@ Nightshift is pre-1.0: no version is a finished release.
 **v0**:
 Everything from the empty skeleton to the first working path from a labelled issue to a draft PR.
 The slices are in the [v0 plan](docs/superpowers/plans/2026-12-04-nightshift-v0.md). Slice 0, the
-skeleton with its docs and tooling, is where the repo is today. Slice 1, an agent host that runs
-Claude in host mode on a local clone, is the first thing that does real work.
+skeleton with its docs and tooling, is done. Slice 1, an agent host that runs Claude in host mode
+on a local clone (`nightshift run-local`), is built and is the first thing that does real work;
+the real-CLI check is still the owner's to run.
 
 ## Language
 
@@ -97,6 +98,18 @@ _Avoid_: "pusher", "publisher"
 check it, which paths the agent may not change and how many commits it may make. Not the same as
 `nightshift.yml`, the platform's own config.
 _Avoid_: "config" without saying which file
+
+**Guard hook**:
+A Claude Code `PreToolUse` hook for the `Bash` tool, plus permission deny rules, that blocks
+commands which skip the repo's git hooks (`--no-verify`, `core.hooksPath`, `HUSKY=0`) or edit the
+files that police the agent. A guard against habit and prompt injection, not a security boundary.
+_Avoid_: "sandbox", "firewall"
+
+**Credential check**:
+The fail-closed test the agent host runs before anything else: the variables it sees must match the
+adapter's declaration for the shift's auth mode, and base-URL and alternate-provider variables are
+always refused. It reads names, never values.
+_Avoid_: "auth check" (it does not authenticate anything)
 
 **Credential reference**:
 A pointer to a secret, not the secret: `env:NAME`, `file:/path` or `user-secrets:KEY`. Config
