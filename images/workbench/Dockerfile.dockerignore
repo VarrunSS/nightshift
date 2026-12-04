@@ -1,0 +1,7 @@
+# Used by BuildKit for images/workbench/Dockerfile (build context = repository root).
+# Send only what the Dockerfile COPYs: the compiled agent host and this directory.
+*
+!agent-host/dist
+!agent-host/package.json
+!images/workbench
+agent-host/dist/**/*.map

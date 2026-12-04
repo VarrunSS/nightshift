@@ -34,7 +34,8 @@ export function renderSessionSettings(guardHookPath: string): SessionSettings {
     permissions: {
       deny: [
         ...BASH_DENY_RULES,
-        ...PROTECTED_EDIT_GLOBS.flatMap((glob) => [`Edit(${glob})`, `Write(${glob})`]),
+        // Edit(...) rules cover every file-editing tool; the CLI warns on Write(...) path rules.
+        ...PROTECTED_EDIT_GLOBS.map((glob) => `Edit(${glob})`),
       ],
     },
     hooks: {

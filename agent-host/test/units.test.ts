@@ -24,13 +24,9 @@ describe("session settings", () => {
         "Bash(git commit -n*)",
         "Bash(git push --no-ve*)",
         "Edit(**/.claude/settings*.json)",
-        "Write(**/.claude/settings*.json)",
         "Edit(**/.mcp.json)",
-        "Write(**/.mcp.json)",
         "Edit(**/.git/hooks/**)",
-        "Write(**/.git/hooks/**)",
         "Edit(**/.nightshift.yml)",
-        "Write(**/.nightshift.yml)",
       ]),
     );
   });
@@ -262,5 +258,17 @@ describe("killing a process tree", () => {
 
   it("does nothing when asked to kill a process that is gone", () => {
     expect(() => killTree(2_000_000_000)).not.toThrow();
+  });
+});
+
+describe("ignored hooks", () => {
+  it("treats git's ignored-hook hint as a failed rehearsal", async () => {
+    const { hookWasIgnored } = await import("../src/rehearsal.js");
+    expect(
+      hookWasIgnored(
+        "hint: The '.git/hooks/pre-push' hook was ignored because it's not set as executable.\nhint: You can disable this warning",
+      ),
+    ).toBe(true);
+    expect(hookWasIgnored("check: ok")).toBe(false);
   });
 });

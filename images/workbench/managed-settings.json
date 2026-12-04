@@ -1,0 +1,28 @@
+{
+  "allowManagedHooksOnly": true,
+  "permissions": {
+    "deny": [
+      "Bash(git commit --no-ve*)",
+      "Bash(git commit * --no-ve*)",
+      "Bash(git commit -n*)",
+      "Bash(git push --no-ve*)",
+      "Edit(**/.claude/settings*.json)",
+      "Edit(**/.mcp.json)",
+      "Edit(**/.git/hooks/**)",
+      "Edit(**/.nightshift.yml)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"/opt/nightshift/agent-host/dist/guard/guard-hook.js\""
+          }
+        ]
+      }
+    ]
+  }
+}

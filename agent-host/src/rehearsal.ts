@@ -43,7 +43,9 @@ export async function rehearsePush(options: {
     const timeoutMs = options.timeoutMs ?? REHEARSAL_TIMEOUT_MS;
     const push = await runProcess(
       "git",
-      ["-c", "credential.helper=", "push", "--quiet", "--", sink, "HEAD:refs/heads/rehearsal"],
+      // advice.ignoredHook is forced on so a hook git skips (no exec bit, or a noexec mount) is
+      // reported in the output instead of passing silently; the agent cannot turn the hint off.
+      ["-c", "credential.helper=", "-c", "advice.ignoredHook=true", "push", "--quiet", "--", sink, "HEAD:refs/heads/rehearsal"],
       { cwd: options.workdir, env, timeoutMs, captureLimit: REHEARSAL_CAPTURE_BYTES },
     );
     const output = `${push.stdout}${push.stderr}`;
@@ -54,8 +56,23 @@ export async function rehearsePush(options: {
         output: `${output}\n[the pre-push hook did not finish within ${Math.round(timeoutMs / 1000)} seconds and was killed]`,
       };
     }
+    if (hookWasIgnored(output)) {
+      // Fail closed: git skips a hook it cannot execute and still exits 0, which would pass work
+      // that no check ever looked at (found on a noexec tmpfs, docs/research/workbench-spike.md).
+      return {
+        ok: false,
+        timedOut: false,
+        output: `${output}
+[a git hook was ignored because it is not executable; the rehearsal fails closed]`,
+      };
+    }
     return { ok: push.exitCode === 0, output, timedOut: false };
   } finally {
     rmSync(sink, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
+}
+
+/** True when git reports that it skipped a hook it could not execute. */
+export function hookWasIgnored(output: string): boolean {
+  return /hook was ignored because it's not set as executable/i.test(output);
 }
