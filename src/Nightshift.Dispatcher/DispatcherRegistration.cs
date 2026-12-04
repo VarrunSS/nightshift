@@ -7,8 +7,10 @@ using Nightshift.Core.Config;
 using Nightshift.Core.Credentials;
 using Nightshift.Dispatcher.Cloning;
 using Nightshift.Dispatcher.Gate;
+using Nightshift.Dispatcher.Intake;
 using Nightshift.Dispatcher.Readiness;
 using Nightshift.Queue;
+using Nightshift.Queue.Intake;
 using Nightshift.Sandbox;
 using Nightshift.Sandbox.Docker;
 
@@ -70,10 +72,16 @@ public static class DispatcherRegistration
         services.AddSingleton<ICloner>(_ => new GitCloner(
             options.GitBaseUrl,
             token: () => TryResolve(resolver, config, "NIGHTSHIFT_GITHUB_READ_TOKEN")));
-        services.AddSingleton<IIssueReader>(_ => new GitHubIssueReader(
+        services.AddSingleton(_ => new GitHubIssueReader(
             new HttpClient(),
             resolver,
             ReferenceOrThrow(config, "NIGHTSHIFT_GITHUB_READ_TOKEN")));
+        services.AddSingleton<IIssueReader>(sp => sp.GetRequiredService<GitHubIssueReader>());
+        services.AddSingleton<IReadyIssueLister>(sp => sp.GetRequiredService<GitHubIssueReader>());
+        var pollerOptions = new PollerOptions();
+        configuration.GetSection(PollerOptions.Section).Bind(pollerOptions);
+        services.AddSingleton(pollerOptions);
+        services.AddSingleton(sp => new IntakeService(config, sp.GetRequiredService<ShiftQueue>()));
         services.AddSingleton<IGatekeeperClient>(_ => new HttpGatekeeperClient(
             new HttpClient { Timeout = TimeSpan.FromMinutes(10) },
             new Uri(options.GatekeeperUrl.EndsWith('/') ? options.GatekeeperUrl : options.GatekeeperUrl + "/"),
@@ -100,6 +108,16 @@ public static class DispatcherRegistration
             options,
             dispatcherId,
             sp.GetRequiredService<ILogger<DispatcherService>>()));
+        // After the claim loop, so a stack that starts with a backlog serves claims first. Off while poller.repos is empty.
+        services.AddHostedService(sp => new IssuePoller(
+            config,
+            sp.GetRequiredService<IReadyIssueLister>(),
+            sp.GetRequiredService<IntakeService>(),
+            options,
+            sp.GetRequiredService<PollerOptions>(),
+            TimeProvider.System,
+            Random.Shared.NextDouble,
+            sp.GetRequiredService<ILogger<IssuePoller>>()));
         return services;
     }
 

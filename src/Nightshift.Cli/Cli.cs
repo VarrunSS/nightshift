@@ -69,4 +69,7 @@ public static class ExitCodes
 
     /// <summary>`enqueue` found an equal shift already queued or running and queued nothing.</summary>
     public const int Duplicate = 3;
+
+    /// <summary>`enqueue` was refused by the allow-list (the repo is not in poller.repos) and queued nothing.</summary>
+    public const int Refused = 4;
 }

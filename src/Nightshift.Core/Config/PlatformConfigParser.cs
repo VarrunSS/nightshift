@@ -181,9 +181,11 @@ internal static partial class PlatformConfigParser
             switch (key)
             {
                 case "cron":
-                    if (!TryString(valueNode, out var text) || text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length != 5)
+                    if (!TryString(valueNode, out var text)
+                        || text.Split([' ', '	'], StringSplitOptions.RemoveEmptyEntries).Length != 5
+                        || !Cronos.CronExpression.TryParse(text.Trim(), Cronos.CronFormat.Standard, out _))
                     {
-                        problems.Add("poller.cron must be a cron expression with five fields");
+                        problems.Add("poller.cron must be a valid cron expression with five fields (minute hour day-of-month month day-of-week)");
                     }
                     else
                     {

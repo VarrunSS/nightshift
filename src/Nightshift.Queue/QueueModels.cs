@@ -65,6 +65,18 @@ public sealed record Duplicate(Guid? ExistingId, string Reason) : EnqueueResult;
 /// <summary>The three caps a claim enforces. A row in <c>repo_caps</c> overrides <see cref="PerRepo"/> for its repo.</summary>
 public sealed record ClaimCaps(int Global, int PerRepo, int PerAccount);
 
+public enum LabelEventOutcome
+{
+    /// <summary>The shift now carries GitHub's label event id.</summary>
+    Recorded,
+
+    /// <summary>Another shift for this issue already holds that label event: the approval was already acted on.</summary>
+    AlreadyHandled,
+
+    /// <summary>The shift is no longer this worker's.</summary>
+    LeaseLost,
+}
+
 public enum HeartbeatResult
 {
     /// <summary>The lease was renewed.</summary>

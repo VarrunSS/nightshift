@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using Nightshift.Core.Config;
 using Nightshift.Queue;
+using Nightshift.Queue.Intake;
 using Npgsql;
 
 namespace Nightshift.Cli;
@@ -12,17 +13,19 @@ public static partial class EnqueueCommand
     public const string Help = """
         usage: nightshift enqueue --repo <owner/name> --issue <n> [--workbench <name>] [--base <branch>] [--config <path>]
 
-        Queues one shift. The Dispatcher claims it, re-reads the issue and only runs it if the issue is
-        still open, labelled nightshift:ready, not edited since, and the repo is in poller.repos.
+        Queues one shift. The repo must be in poller.repos (the allow-list shared with the webhook and the
+        poller); otherwise nothing is queued. The Dispatcher then claims it, re-reads the issue and only runs
+        it if the issue is still open, labelled nightshift:ready and not edited since.
 
           --repo <owner/name>   the GitHub repo (required)
           --issue <n>           the issue number (required)
-          --workbench <name>    the workbench profile in nightshift.yml (default: claude)
-          --base <branch>       the branch to start from (default: the repo's `base` in poller.repos, else main)
+          --workbench <name>    the workbench profile in nightshift.yml (default: the repo's `workbench` in poller.repos)
+          --base <branch>       the branch to start from (default: the repo's `base` in poller.repos)
           --config <path>       nightshift.yml (default: $NIGHTSHIFT_CONFIG, else ./nightshift.yml)
 
         The database comes from NIGHTSHIFT_DB (or ConnectionStrings__Queue). Migrations are applied first.
-        Exit code: 0 queued, 3 an equal shift already exists (nothing queued), 2 usage or setup error.
+        Exit code: 0 queued, 3 an equal shift already exists (nothing queued), 4 refused by the allow-list,
+        2 usage or setup error.
         """;
 
     public static async Task<int> RunAsync(
@@ -70,37 +73,44 @@ public static partial class EnqueueCommand
             return ExitCodes.Machinery;
         }
 
-        if (!config.Workbenches.TryGetValue(parsed.Workbench, out var workbench))
+        async Task<int> RefusedAsync(IntakeRefused refused)
         {
-            await stderr.WriteLineAsync($"error: the workbench \"{parsed.Workbench}\" is not defined in {configPath}");
+            if (refused.Kind == IntakeRefusal.RepoNotAllowed)
+            {
+                await stderr.WriteLineAsync($"refused: {parsed.Repo} is not in poller.repos in {configPath}; add it there to accept work for it");
+                return ExitCodes.Refused;
+            }
+
+            await stderr.WriteLineAsync($"error: {refused.Reason} ({configPath})");
             return ExitCodes.Machinery;
         }
 
-        var repoConfig = config.FindRepo(parsed.Repo);
-        var baseRef = parsed.Base ?? repoConfig?.Base ?? "main";
         try
         {
+            // The same check as the webhook and the poller make, before a database connection is opened.
+            var request = new IntakeRequest(parsed.Repo, parsed.Issue, "cli", Workbench: parsed.Workbench, BaseRef: parsed.Base);
+            var early = new IntakeService(config, new NoQueue()).Check(request);
+            if (early is not null)
+            {
+                return await RefusedAsync(early);
+            }
+
             QueueMigrator.Migrate(connection);
             await using var data = NpgsqlDataSource.Create(connection);
-            var queue = new ShiftQueue(data);
-            var result = await queue.EnqueueAsync(
-                new EnqueueRequest(parsed.Repo, parsed.Issue, workbench.Account, workbench.Name, "cli", baseRef),
-                cancellationToken);
+            var intake = new IntakeService(config, new ShiftQueue(data));
+            var result = await intake.SubmitAsync(request, cancellationToken);
 
             switch (result)
             {
-                case Enqueued queued:
-                    await stdout.WriteLineAsync($"queued shift {queued.Id:D} for {parsed.Repo.ToLowerInvariant()}#{parsed.Issue} (workbench {workbench.Name}, base {baseRef})");
-                    if (repoConfig is null)
-                    {
-                        await stdout.WriteLineAsync($"note: {parsed.Repo} is not in poller.repos, so the Dispatcher will skip this shift");
-                    }
-
+                case IntakeQueued queued:
+                    await stdout.WriteLineAsync($"queued shift {queued.Id:D} for {queued.Repo}#{parsed.Issue} (workbench {queued.Workbench}, base {queued.BaseRef})");
                     return ExitCodes.Success;
-                case Duplicate duplicate:
+                case IntakeAlreadyQueued duplicate:
                     var existing = duplicate.ExistingId is { } id ? $" (existing shift {id:D})" : string.Empty;
                     await stdout.WriteLineAsync($"not queued: {duplicate.Reason}{existing}");
                     return ExitCodes.Duplicate;
+                case IntakeRefused refused:
+                    return await RefusedAsync(refused);
                 default:
                     return ExitCodes.Machinery;
             }
@@ -127,7 +137,14 @@ public static partial class EnqueueCommand
         return PlatformConfig.FileName;
     }
 
-    private sealed record Options(string Repo, int Issue, string Workbench, string? Base, string? Config, bool Help, string? Error);
+    /// <summary>Stands in for the queue when only the allow-list check is wanted.</summary>
+    private sealed class NoQueue : IShiftEnqueuer
+    {
+        public Task<EnqueueResult> EnqueueAsync(EnqueueRequest request, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("the check must not queue anything");
+    }
+
+    private sealed record Options(string Repo, int Issue, string? Workbench, string? Base, string? Config, bool Help, string? Error);
 
     private static Options Parse(IReadOnlyList<string> args)
     {
@@ -141,7 +158,7 @@ public static partial class EnqueueCommand
             var arg = args[i];
             if (arg is "--help" or "-h")
             {
-                return new Options(string.Empty, 0, string.Empty, null, null, true, null);
+                return new Options(string.Empty, 0, null, null, null, true, null);
             }
 
             if (arg is not ("--repo" or "--issue" or "--workbench" or "--base" or "--config"))
@@ -197,10 +214,10 @@ public static partial class EnqueueCommand
             return Fail("--base must be a branch name, not an option");
         }
 
-        return new Options(repo, issue.Value, workbench ?? "claude", baseRef, config, false, null);
+        return new Options(repo, issue.Value, workbench, baseRef, config, false, null);
     }
 
-    private static Options Fail(string error) => new(string.Empty, 0, string.Empty, null, null, false, error);
+    private static Options Fail(string error) => new(string.Empty, 0, null, null, null, false, error);
 
     [GeneratedRegex(@"^(?!\.{1,2}/)[A-Za-z0-9_.-]{1,100}/(?!\.{1,2}\z)[A-Za-z0-9_.-]{1,100}\z")]
     private static partial Regex RepoName();

@@ -8,7 +8,11 @@
 #     internal `docker` network, through an allow-list of API calls.
 #   - The Gatekeeper, which holds the GitHub write token, is on `gate` and `gatekeeper-egress` only: no
 #     route to the queue, the Docker proxy or the Dispatcher's egress, and no published port.
-#   - No service publishes a port on anything but 127.0.0.1.
+#   - No service publishes a port on anything but 127.0.0.1. Only the Api publishes any: the dashboard
+#     listener on 8080 and the webhook listener on 8081, on the `edge` network. `queue`, which carries
+#     Postgres, is `internal`, so neither Postgres nor the Api's database side has a route out.
+#   - The Api holds the webhook secret and the dashboard token, and no GitHub token, no gate key and no
+#     Docker access.
 #   - Images are pinned by digest or built from images/. Secrets come only from the environment of
 #     `docker compose` (the gitignored .env, or your shell); none is written here.
 #
@@ -29,9 +33,12 @@ x-hardened: &hardened
     options: { max-size: "10m", max-file: "3" }
 
 networks:
-  # Postgres, the Dispatcher and the Api. Not `internal`, because the Api publishes a port and Docker
-  # cannot publish from a network that is internal.
-  queue: {}
+  # Postgres, the Dispatcher and the Api. `internal`: no route out, so Postgres cannot call anywhere. The
+  # Api's published ports go through `edge`, which is not internal, so they do not need this one.
+  queue:
+    internal: true
+  # The Api's published ports (dashboard 8080, webhook 8081), and nothing else: no other service is on it.
+  edge: {}
   # The Dispatcher to the Docker socket proxy and nothing else. No route out.
   docker:
     internal: true
@@ -190,13 +197,32 @@ services:
       context: ..
       dockerfile: images/api/Dockerfile
     image: nightshift-api:local
-    # A placeholder (it answers /livez). On `queue` only for now; the webhook and dashboard listeners come with its slice.
+    # Two listeners in one process, each published on the host's loopback only: the dashboard (8080) and the
+    # webhook (8081, the one you may tunnel to the internet). Holds the webhook secret and the dashboard token.
+    # No GitHub token, no gate key, no Docker: it only writes queue rows and reads nightshift.yml.
+    environment:
+      NIGHTSHIFT_DB: Host=postgres;Port=5432;Database=nightshift;Username=postgres;Password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      NIGHTSHIFT_WEBHOOK_SECRET: ${NIGHTSHIFT_WEBHOOK_SECRET:?set NIGHTSHIFT_WEBHOOK_SECRET in .env}
+      NIGHTSHIFT_DASHBOARD_TOKEN: ${NIGHTSHIFT_DASHBOARD_TOKEN:?set NIGHTSHIFT_DASHBOARD_TOKEN in .env}
+      Api__ConfigPath: /etc/nightshift/nightshift.yml
+      # Inside the container's own network namespace; the published ports below are the only way in.
+      Api__BindAddress: 0.0.0.0
+      ASPNETCORE_ENVIRONMENT: Production
+    volumes:
+      - type: bind
+        source: ../nightshift.yml
+        target: /etc/nightshift/nightshift.yml
+        read_only: true
     ports:
       - "127.0.0.1:8080:8080"
-    networks: [queue]
+      - "127.0.0.1:8081:8081"
+    networks: [queue, edge]
     mem_limit: 256m
     pids_limit: 128
+    depends_on:
+      postgres: { condition: service_healthy }
     healthcheck:
+      # /livez is on the dashboard listener and needs no Host header or token.
       test:
         - CMD
         - bash

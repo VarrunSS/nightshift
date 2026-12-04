@@ -10,7 +10,7 @@ namespace Nightshift.Dispatcher.Readiness;
 /// NOT VERIFIED AGAINST LIVE GITHUB: the query and the parser follow GitHub's documented schema and are
 /// tested only against canned responses. The first run against a real repo is the check.
 /// </summary>
-public sealed class GitHubIssueReader : IIssueReader
+public sealed class GitHubIssueReader : IIssueReader, IReadyIssueLister
 {
     public const string Endpoint = "https://api.github.com/graphql";
     public const string ReadyLabel = ReadinessCheck.DefaultLabel;
@@ -61,6 +61,145 @@ public sealed class GitHubIssueReader : IIssueReader
             throw new IssueReadException("the repo must look like owner/name");
         }
 
+        var text = await PostAsync(Query, new { owner = repo[..slash], name = repo[(slash + 1)..], number }, "the issue read", cancellationToken);
+        return Parse(text);
+    }
+
+    internal const string ListQuery =
+        """
+        query($owner: String!, $name: String!, $label: String!, $after: String) {
+          repository(owner: $owner, name: $name) {
+            issues(states: OPEN, labels: [$label], first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
+              pageInfo { hasNextPage endCursor }
+              nodes {
+                number
+                timelineItems(itemTypes: [LABELED_EVENT], last: 20) {
+                  nodes { ... on LabeledEvent { id createdAt label { name } } }
+                }
+              }
+            }
+          }
+        }
+        """;
+
+    /// <summary>The most pages (of 50) one listing reads, so a repo with a huge backlog cannot make a tick unbounded.</summary>
+    public const int MaxListPages = 4;
+
+    public async Task<IReadOnlyList<ReadyIssue>> ListReadyAsync(string repo, string label, CancellationToken cancellationToken)
+    {
+        var slash = repo.IndexOf('/', StringComparison.Ordinal);
+        if (slash <= 0 || slash == repo.Length - 1)
+        {
+            throw new IssueReadException("the repo must look like owner/name");
+        }
+
+        var issues = new List<ReadyIssue>();
+        string? after = null;
+        for (var page = 0; page < MaxListPages; page++)
+        {
+            var text = await PostAsync(
+                ListQuery,
+                new { owner = repo[..slash], name = repo[(slash + 1)..], label, after },
+                "the issue listing",
+                cancellationToken);
+            var (found, next) = ParseList(text, label);
+            issues.AddRange(found);
+            if (next is null)
+            {
+                break;
+            }
+
+            after = next;
+        }
+
+        return issues;
+    }
+
+    /// <summary>Turns a listing response into issues and the cursor of the next page (null on the last). Public for canned-response tests.</summary>
+    public static (IReadOnlyList<ReadyIssue> Issues, string? NextCursor) ParseList(string json, string label)
+    {
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(json);
+        }
+        catch (JsonException e)
+        {
+            throw new IssueReadException("GitHub's answer was not JSON", e);
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array && errors.GetArrayLength() > 0)
+            {
+                var first = errors[0].TryGetProperty("message", out var m) ? m.GetString() : "unknown error";
+                throw new IssueReadException($"GitHub reported an error: {first}");
+            }
+
+            if (!root.TryGetProperty("data", out var data)
+                || data.ValueKind != JsonValueKind.Object
+                || !data.TryGetProperty("repository", out var repository)
+                || repository.ValueKind != JsonValueKind.Object
+                || !repository.TryGetProperty("issues", out var issues)
+                || issues.ValueKind != JsonValueKind.Object)
+            {
+                throw new IssueReadException("the repo was not found (or the token cannot see it)");
+            }
+
+            var result = new List<ReadyIssue>();
+            if (issues.TryGetProperty("nodes", out var nodes) && nodes.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var node in nodes.EnumerateArray())
+                {
+                    if (node.ValueKind != JsonValueKind.Object
+                        || !node.TryGetProperty("number", out var number)
+                        || number.ValueKind != JsonValueKind.Number
+                        || !number.TryGetInt32(out var n)
+                        || n < 1)
+                    {
+                        continue;
+                    }
+
+                    DateTimeOffset? at = null;
+                    string? eventId = null;
+                    if (node.TryGetProperty("timelineItems", out var timeline) && timeline.TryGetProperty("nodes", out var events) && events.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var item in events.EnumerateArray())
+                        {
+                            if (item.ValueKind == JsonValueKind.Object
+                                && item.TryGetProperty("label", out var l)
+                                && l.ValueKind == JsonValueKind.Object
+                                && string.Equals(Text(l, "name"), label, StringComparison.OrdinalIgnoreCase)
+                                && Time(item, "createdAt") is { } created
+                                && (at is null || created > at))
+                            {
+                                at = created;
+                                eventId = Text(item, "id");
+                            }
+                        }
+                    }
+
+                    // The `issues` field never returns pull requests; the flag is for listers that can.
+                    result.Add(new ReadyIssue(n, false, eventId));
+                }
+            }
+
+            string? next = null;
+            if (issues.TryGetProperty("pageInfo", out var pageInfo)
+                && pageInfo.ValueKind == JsonValueKind.Object
+                && pageInfo.TryGetProperty("hasNextPage", out var more)
+                && more.ValueKind == JsonValueKind.True)
+            {
+                next = Text(pageInfo, "endCursor");
+            }
+
+            return (result, next);
+        }
+    }
+
+    private async Task<string> PostAsync(string query, object variables, string what, CancellationToken cancellationToken)
+    {
         string token;
         try
         {
@@ -71,11 +210,7 @@ public sealed class GitHubIssueReader : IIssueReader
             throw new IssueReadException(e.Message, e);
         }
 
-        var body = JsonSerializer.Serialize(new
-        {
-            query = Query,
-            variables = new { owner = repo[..slash], name = repo[(slash + 1)..], number },
-        });
+        var body = JsonSerializer.Serialize(new { query, variables });
         using var request = new HttpRequestMessage(HttpMethod.Post, _endpoint)
         {
             Content = new StringContent(body, Encoding.UTF8, "application/json"),
@@ -83,23 +218,20 @@ public sealed class GitHubIssueReader : IIssueReader
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Headers.UserAgent.ParseAdd("nightshift-dispatcher");
 
-        string text;
         try
         {
             using var response = await _http.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
-                throw new IssueReadException($"GitHub answered HTTP {(int)response.StatusCode} for the issue read");
+                throw new IssueReadException($"GitHub answered HTTP {(int)response.StatusCode} for {what}");
             }
 
-            text = await response.Content.ReadAsStringAsync(cancellationToken);
+            return await response.Content.ReadAsStringAsync(cancellationToken);
         }
         catch (HttpRequestException e)
         {
             throw new IssueReadException($"GitHub could not be reached: {e.GetType().Name}", e);
         }
-
-        return Parse(text);
     }
 
     /// <summary>Turns the GraphQL response body into a snapshot. Public so it can be tested on canned responses.</summary>

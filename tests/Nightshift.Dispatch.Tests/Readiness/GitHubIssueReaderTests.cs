@@ -107,6 +107,83 @@ public sealed class GitHubIssueReaderTests
         Assert.Contains("401", e.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("ghs_readtoken1234", e.Message, StringComparison.Ordinal);
     }
+
+    private const string ListPage1 = """
+        {"data":{"repository":{"issues":{
+          "pageInfo":{"hasNextPage":true,"endCursor":"CURSOR1"},
+          "nodes":[
+            {"number":3,"timelineItems":{"nodes":[
+              {"id":"LE_old","createdAt":"2026-12-03T09:00:00Z","label":{"name":"nightshift:ready"}},
+              {"id":"LE_new","createdAt":"2026-12-04T10:00:00Z","label":{"name":"nightshift:ready"}},
+              {"id":"LE_bug","createdAt":"2026-12-04T11:00:00Z","label":{"name":"bug"}}]}},
+            {"number":4,"timelineItems":{"nodes":[]}}
+          ]}}}}
+        """;
+
+    private const string ListPage2 = """
+        {"data":{"repository":{"issues":{
+          "pageInfo":{"hasNextPage":false,"endCursor":null},
+          "nodes":[{"number":9,"timelineItems":{"nodes":[{"id":"LE_9","createdAt":"2026-12-02T09:00:00Z","label":{"name":"nightshift:ready"}}]}}]}}}}
+        """;
+
+    [Fact]
+    public void AListingResponseBecomesIssueNumbersWithTheLatestReadyLabelEventAndNoText()
+    {
+        var (issues, next) = GitHubIssueReader.ParseList(ListPage1, "nightshift:ready");
+
+        Assert.Equal("CURSOR1", next);
+        Assert.Equal([new ReadyIssue(3, false, "LE_new"), new ReadyIssue(4, false, null)], issues);
+    }
+
+    [Theory]
+    [InlineData("""{"data":{"repository":null}}""", "not found")]
+    [InlineData("""{"errors":[{"message":"Bad credentials"}]}""", "Bad credentials")]
+    [InlineData("not json", "not JSON")]
+    public void AListingProblemBecomesAnIssueReadException(string body, string expected)
+    {
+        var e = Assert.Throws<IssueReadException>(() => GitHubIssueReader.ParseList(body, "nightshift:ready"));
+        Assert.Contains(expected, e.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ListingReadsEveryPageWithTheReadTokenAndAsksOnlyForOpenIssuesWithTheLabel()
+    {
+        var bodies = new List<string>();
+        var handler = new StubHandler(async request =>
+        {
+            bodies.Add(await request.Content!.ReadAsStringAsync());
+            Assert.Equal("ghs_readtoken1234", request.Headers.Authorization!.Parameter);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(bodies.Count == 1 ? ListPage1 : ListPage2, Encoding.UTF8, "application/json") };
+        });
+        var reader = new GitHubIssueReader(new HttpClient(handler), new CredentialResolver(_ => "ghs_readtoken1234"), "env:READ");
+
+        var issues = await reader.ListReadyAsync("Owner/App", "nightshift:ready", CancellationToken.None);
+
+        Assert.Equal([3, 4, 9], issues.Select(i => i.Number));
+        Assert.Equal(2, bodies.Count);
+        Assert.Contains("states: OPEN", bodies[0], StringComparison.Ordinal);
+        Assert.Contains("\"label\":\"nightshift:ready\"", bodies[0], StringComparison.Ordinal);
+        Assert.Contains("\"after\":null", bodies[0], StringComparison.Ordinal);
+        Assert.Contains("\"after\":\"CURSOR1\"", bodies[1], StringComparison.Ordinal);
+        Assert.DoesNotContain("title", bodies[0].Replace("timelineItems", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.DoesNotContain("body", bodies[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AListingNeverReadsMoreThanTheMaximumNumberOfPages()
+    {
+        var calls = 0;
+        var handler = new StubHandler(_ =>
+        {
+            calls++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ListPage1, Encoding.UTF8, "application/json") });
+        });
+        var reader = new GitHubIssueReader(new HttpClient(handler), new CredentialResolver(_ => "ghs_readtoken1234"), "env:READ");
+
+        await reader.ListReadyAsync("o/r", "nightshift:ready", CancellationToken.None);
+
+        Assert.Equal(GitHubIssueReader.MaxListPages, calls);
+    }
 }
 
 internal sealed class StubHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> respond) : HttpMessageHandler

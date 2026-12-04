@@ -13,7 +13,7 @@ namespace Nightshift.Queue;
     "Naming",
     "CA1711:Identifiers should not have incorrect suffix",
     Justification = "It is the queue; the name is the one used throughout ADR 0002 and the design.")]
-public sealed class ShiftQueue
+public sealed class ShiftQueue : IShiftEnqueuer
 {
     /// <summary>The lease a claim or a heartbeat grants.</summary>
     public const int LeaseSeconds = 90;
@@ -195,6 +195,32 @@ public sealed class ShiftQueue
             attempt,
             c => c.Parameters.AddWithValue("sha", baseSha),
             cancellationToken);
+
+    /// <summary>
+    /// Records the GitHub label event the Dispatcher found when it re-read the issue, replacing the placeholder intake
+    /// stored (a webhook delivery id, or nothing for the CLI). The (repo, issue, label event) unique index makes this the
+    /// exact "same label event twice" check across the webhook, the poller and the CLI: if another shift already holds
+    /// that event, this one is <see cref="LabelEventOutcome.AlreadyHandled"/> and must not run.
+    /// </summary>
+    public async Task<LabelEventOutcome> RecordLabelEventAsync(Guid id, string dispatcherId, int attempt, string labelEventId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(labelEventId);
+        try
+        {
+            var done = await FencedUpdateAsync(
+                "UPDATE shifts SET label_event_id = @label WHERE id = @id AND claimed_by = @dispatcher AND attempt = @attempt AND state = 'running'",
+                id,
+                dispatcherId,
+                attempt,
+                c => c.Parameters.AddWithValue("label", labelEventId),
+                cancellationToken);
+            return done ? LabelEventOutcome.Recorded : LabelEventOutcome.LeaseLost;
+        }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation && e.ConstraintName == "shifts_label_event_unique")
+        {
+            return LabelEventOutcome.AlreadyHandled;
+        }
+    }
 
     public Task<bool> MarkGatingAsync(Guid id, string dispatcherId, int attempt, CancellationToken cancellationToken = default) =>
         FencedUpdateAsync(

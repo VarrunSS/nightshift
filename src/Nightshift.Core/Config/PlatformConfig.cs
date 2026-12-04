@@ -60,7 +60,19 @@ public sealed record PlatformConfig(
 
     /// <summary>The credential names that belong to the trusted services and never to a workbench.</summary>
     public static IReadOnlyList<string> ReservedCredentials { get; } =
-        ["NIGHTSHIFT_GITHUB_READ_TOKEN", "NIGHTSHIFT_GITHUB_WRITE_TOKEN", "NIGHTSHIFT_GATE_KEY"];
+        [
+            "NIGHTSHIFT_GITHUB_READ_TOKEN",
+            "NIGHTSHIFT_GITHUB_WRITE_TOKEN",
+            "NIGHTSHIFT_GATE_KEY",
+            WebhookSecretName,
+            DashboardTokenName,
+        ];
+
+    /// <summary>The credential the Api verifies webhook signatures with (slice 5).</summary>
+    public const string WebhookSecretName = "NIGHTSHIFT_WEBHOOK_SECRET";
+
+    /// <summary>The per-install token the Api's dashboard listener requires (slice 5).</summary>
+    public const string DashboardTokenName = "NIGHTSHIFT_DASHBOARD_TOKEN";
 
     public PollerRepo? FindRepo(string repo) =>
         Poller.Repos.FirstOrDefault(r => string.Equals(r.Name, repo, StringComparison.OrdinalIgnoreCase));

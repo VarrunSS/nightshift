@@ -91,6 +91,8 @@ public sealed partial class ComposeTopologyTests
         ["NIGHTSHIFT_GITHUB_READ_TOKEN"] = "placeholder-read-token",
         ["NIGHTSHIFT_GITHUB_WRITE_TOKEN"] = "placeholder-write-token",
         ["NIGHTSHIFT_ALLOWED_REPOS"] = "example/placeholder",
+        ["NIGHTSHIFT_WEBHOOK_SECRET"] = "placeholder-webhook-secret",
+        ["NIGHTSHIFT_DASHBOARD_TOKEN"] = "placeholder-dashboard-token",
         ["CLAUDE_CODE_OAUTH_TOKEN"] = "placeholder-model-token",
     };
 
@@ -190,23 +192,23 @@ public sealed partial class ComposeTopologyTests
         var config = Render();
 
         Assert.Equal(["queue"], NetworksOf(Service(config, "postgres")));
-        Assert.Equal(["queue"], NetworksOf(Service(config, "api")));
+        Assert.Equal(["edge", "queue"], NetworksOf(Service(config, "api")).Order(StringComparer.Ordinal));
         Assert.Equal(["docker"], NetworksOf(Service(config, ProxyService)));
         Assert.Equal(["docker", "egress", "gate", "queue"], NetworksOf(Service(config, "dispatcher")).Order(StringComparer.Ordinal));
     }
 
     [ComposeFact]
-    public void TheDockerAndGateNetworksAreInternal()
+    public void TheDockerGateAndQueueNetworksAreInternalSoPostgresHasNoRouteOut()
     {
         var networks = Render().GetProperty("networks");
 
-        foreach (var name in new[] { "docker", "gate" })
+        foreach (var name in new[] { "docker", "gate", "queue" })
         {
             Assert.True(networks.GetProperty(name).TryGetProperty("internal", out var internalFlag) && internalFlag.GetBoolean(), $"the {name} network must be internal");
         }
 
-        // Only these three may be reached from outside the stack, and only the Dispatcher and the Gatekeeper have a way out each.
-        foreach (var name in new[] { "egress", "gatekeeper-egress" })
+        // The Dispatcher and the Gatekeeper each have a way out, and the Api's published ports go through `edge`: those three are not internal.
+        foreach (var name in new[] { "egress", "gatekeeper-egress", "edge" })
         {
             Assert.False(networks.GetProperty(name).TryGetProperty("internal", out var flag) && flag.GetBoolean());
         }
@@ -232,7 +234,8 @@ public sealed partial class ComposeTopologyTests
             }
         }
 
-        Assert.Equal(["api:8080"], published);
+        // The dashboard and the webhook listener: both from the Api, both loopback-only on the host.
+        Assert.Equal(["api:8080", "api:8081"], published.Order(StringComparer.Ordinal));
     }
 
     [ComposeFact]
@@ -279,11 +282,62 @@ public sealed partial class ComposeTopologyTests
         Assert.DoesNotContain("NIGHTSHIFT_DB", gatekeeper.Keys);
         Assert.DoesNotContain(gatekeeper.Keys, name => name.StartsWith("ANTHROPIC_", StringComparison.Ordinal));
 
-        foreach (var name in new[] { "postgres", ProxyService, "api" })
+        foreach (var name in new[] { "postgres", ProxyService })
         {
             var env = EnvOf(Service(config, name));
             Assert.DoesNotContain(env.Keys, key => key.Contains("TOKEN", StringComparison.OrdinalIgnoreCase) || key.Contains("GATE_KEY", StringComparison.Ordinal));
         }
+    }
+
+    [ComposeFact]
+    public void TheApiHoldsTheWebhookSecretAndTheDashboardTokenAndNoGitHubTokenGateKeyModelCredentialOrDockerHost()
+    {
+        var api = EnvOf(Service(Render(), "api"));
+
+        Assert.Contains("NIGHTSHIFT_WEBHOOK_SECRET", api.Keys);
+        Assert.Contains("NIGHTSHIFT_DASHBOARD_TOKEN", api.Keys);
+        Assert.Contains("NIGHTSHIFT_DB", api.Keys);
+        Assert.DoesNotContain(api.Keys, name => name.Contains("GITHUB", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(api.Keys, name => name.Contains("GATE_KEY", StringComparison.Ordinal));
+        Assert.DoesNotContain(api.Keys, name => name.Contains("DOCKER", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain("CLAUDE_CODE_OAUTH_TOKEN", api.Keys);
+        Assert.DoesNotContain(api.Keys, name => name.StartsWith("ANTHROPIC_", StringComparison.Ordinal));
+        // Every other service is free of the Api's two secrets.
+        foreach (var name in new[] { "postgres", ProxyService, "dispatcher", "gatekeeper" })
+        {
+            var env = EnvOf(Service(Render(), name));
+            Assert.DoesNotContain("NIGHTSHIFT_WEBHOOK_SECRET", env.Keys);
+            Assert.DoesNotContain("NIGHTSHIFT_DASHBOARD_TOKEN", env.Keys);
+        }
+    }
+
+    [ComposeFact]
+    public void TheApiReadsPlatformConfigReadOnlyAndHasNoOtherMountAndOnlyTheApiIsOnEdge()
+    {
+        var config = Render();
+        var volumes = Service(config, "api").GetProperty("volumes").EnumerateArray().ToList();
+
+        var bind = Assert.Single(volumes);
+        Assert.Equal("bind", bind.GetProperty("type").GetString());
+        Assert.Equal("/etc/nightshift/nightshift.yml", bind.GetProperty("target").GetString());
+        Assert.True(bind.GetProperty("read_only").GetBoolean());
+        foreach (var service in config.GetProperty("services").EnumerateObject().Where(s => s.Name != "api"))
+        {
+            Assert.DoesNotContain("edge", NetworksOf(service.Value));
+        }
+    }
+
+    [ComposeFact]
+    public void TheApiPublishesExactlyItsTwoListenersEachOnTheHostLoopback()
+    {
+        var ports = Service(Render(), "api").GetProperty("ports").EnumerateArray().ToList();
+
+        Assert.Equal(["8080", "8081"], ports.Select(p => p.GetProperty("published").GetString()!).Order(StringComparer.Ordinal));
+        Assert.All(ports, p =>
+        {
+            Assert.Equal("127.0.0.1", p.GetProperty("host_ip").GetString());
+            Assert.Equal(p.GetProperty("published").GetString(), p.GetProperty("target").GetInt32().ToString(System.Globalization.CultureInfo.InvariantCulture));
+        });
     }
 
     [ComposeFact]
@@ -329,7 +383,7 @@ public sealed partial class ComposeTopologyTests
         Assert.DoesNotMatch(KnownTokenShapes(), raw);
 
         // The required ones fail the render when they are missing, so a half-configured stack never starts.
-        foreach (var name in new[] { "POSTGRES_PASSWORD", "NIGHTSHIFT_GATE_KEY", "NIGHTSHIFT_GITHUB_READ_TOKEN", "NIGHTSHIFT_GITHUB_WRITE_TOKEN", "NIGHTSHIFT_ALLOWED_REPOS" })
+        foreach (var name in new[] { "POSTGRES_PASSWORD", "NIGHTSHIFT_GATE_KEY", "NIGHTSHIFT_GITHUB_READ_TOKEN", "NIGHTSHIFT_GITHUB_WRITE_TOKEN", "NIGHTSHIFT_ALLOWED_REPOS", "NIGHTSHIFT_WEBHOOK_SECRET", "NIGHTSHIFT_DASHBOARD_TOKEN" })
         {
             var without = PlaceholderEnv.Where(p => p.Key != name).ToDictionary(p => p.Key, p => p.Value);
             var (exit, _, error) = ComposeAvailability.Run(["compose", "-f", ComposePath(), "config", "--format", "json"], without, RepoRoot());

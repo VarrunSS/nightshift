@@ -8,16 +8,10 @@ public sealed class EnqueueCommandTests(PostgresFixture postgres)
 {
     private static string ConfigPath()
     {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            var candidate = Path.Combine(dir.FullName, "nightshift.yml");
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        throw new FileNotFoundException("nightshift.yml");
+        // A temp config that allow-lists owner/app (the real nightshift.yml lists no repo).
+        var path = Path.Combine(Path.GetTempPath(), $"ns-cli-{Guid.NewGuid():N}.yml");
+        File.WriteAllText(path, Nightshift.Dispatch.Tests.Api.ApiWorld.Yaml);
+        return path;
     }
 
     private static async Task<(int Code, string Out, string Err)> RunAsync(string[] args, string? db = null)
@@ -53,6 +47,26 @@ public sealed class EnqueueCommandTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task ARepoThatIsNotInPollerReposIsRefusedBeforeTheDatabaseIsTouched()
+    {
+        // The connection string points nowhere: a refusal must not need it.
+        var (code, output, err) = await RunAsync(["--repo", "stranger/other", "--issue", "5", "--config", ConfigPath()], db: "Host=nowhere;Timeout=1");
+
+        Assert.Equal(ExitCodes.Refused, code);
+        Assert.Contains("not in poller.repos", err, StringComparison.Ordinal);
+        Assert.DoesNotContain("queued shift", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnUnknownWorkbenchIsAnErrorBeforeTheDatabaseIsTouched()
+    {
+        var (code, _, err) = await RunAsync(["--repo", "owner/app", "--issue", "5", "--workbench", "nope", "--config", ConfigPath()], db: "Host=nowhere;Timeout=1");
+
+        Assert.Equal(ExitCodes.Machinery, code);
+        Assert.Contains("nope", err, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task HelpExitsCleanly()
     {
         var (code, output, _) = await RunAsync(["--help"]);
@@ -65,7 +79,7 @@ public sealed class EnqueueCommandTests(PostgresFixture postgres)
     public async Task ItMigratesQueuesAndReportsADuplicate()
     {
         await using var db = await postgres.CreateDatabaseAsync();
-        await db.ExecAsync("DROP TABLE shift_events; DROP TABLE shifts; DROP TABLE accounts; DROP TABLE repo_caps; DROP TABLE schemaversions");
+        await db.ExecAsync("DROP TABLE webhook_deliveries; DROP TABLE shift_events; DROP TABLE shifts; DROP TABLE accounts; DROP TABLE repo_caps; DROP TABLE schemaversions");
         string[] args = ["--repo", "Owner/App", "--issue", "5", "--config", ConfigPath()];
 
         var first = await RunAsync(args, db.ConnectionString);
@@ -75,6 +89,7 @@ public sealed class EnqueueCommandTests(PostgresFixture postgres)
         Assert.Contains("queued shift", first.Out, StringComparison.Ordinal);
         Assert.Equal(ExitCodes.Duplicate, second.Code);
         Assert.Contains("already queued or running", second.Out, StringComparison.Ordinal);
+        Assert.Contains("(workbench claude, base main)", first.Out, StringComparison.Ordinal);
         var row = await db.ScalarAsync<string>("SELECT repo || '|' || source || '|' || workbench || '|' || account FROM shifts");
         Assert.Equal("owner/app|cli|claude|CLAUDE_CODE_OAUTH_TOKEN", row);
         Assert.Equal(1L, await db.ScalarAsync<long>("SELECT count(*) FROM shifts"));

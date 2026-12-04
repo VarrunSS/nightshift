@@ -1,7 +1,4 @@
-// Nightshift.Api: placeholder until its slice lands (see docs/design.md, "What is not built").
-var builder = WebApplication.CreateBuilder(args);
-var app = builder.Build();
-
-app.MapGet("/livez", () => Results.Ok());
-
+// Nightshift.Api: the webhook listener, the dashboard listener and its guard (docs/design.md, "Intake").
+// It holds the webhook secret and the dashboard token. It never holds a GitHub token, the gate key or Docker access.
+var app = Nightshift.Api.ApiHost.Build(args);
 app.Run();

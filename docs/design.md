@@ -3,8 +3,10 @@
 This is the tour for someone new to the repo. **Slice 1 is built: one shift runs in host mode on
 your own machine** ([What runs today](#what-runs-today-host-mode-slice-1)). **Slice 2 is built: the
 Gatekeeper verifies a bundle and opens a draft PR, tested against local bare repos**
-([The Gatekeeper's checks](#the-gatekeepers-checks)). **The rest of the flow below (queue,
-Dispatcher, sandbox, intake, dashboard) is the plan, not behaviour.**
+([The Gatekeeper's checks](#the-gatekeepers-checks)). **Slices 3 and 4 are built: the queue, the
+Dispatcher and the Docker sandbox.** **Slice 5 is built: intake** (a repo allow-list, the webhook, the
+poller and the dashboard listener's guard; [Intake](#intake-slice-5)). **The dashboard's pages are the plan,
+not behaviour (slice 6), and nothing has run against real GitHub.**
 The design was written down first so it could be reviewed before code existed. Anything not built
 is in [What is not built](#what-is-not-built), with the slice that owns it. For direction see the
 [roadmap](roadmap/README.md); for the reasons behind a choice, the [ADRs](#adrs-and-research).
@@ -22,22 +24,22 @@ The agent is an off-the-shelf CLI, Claude Code first, behind a pluggable
 Claude subscription and no API key, so the first working path uses their own `claude` login
 ([ADR 0005](adr/0005-host-mode-and-sandbox-mode.md)).
 
-## The flow, end to end (planned)
+## The flow, end to end
 
-Every box below is planned except the three inside the workbench (the agent host, the adapter
-and the rehearsal), which slice 1 built and runs in host mode, without a container. Several ways
-in end in one queue row, and from there the Dispatcher checks, clones, launches and hands over the
+Every box below is built (slices 1 to 5) and tested against fakes and local Docker, except the
+dashboard's pages (slice 6); none of it has run against real GitHub or a real model. Several ways in
+end in one queue row, and from there the Dispatcher checks, clones, launches and hands over the
 result.
 
 ```mermaid
 flowchart LR
   human(["Human adds label<br/>nightshift:ready"])
   gh[(GitHub)]
-  hook["Api: webhook<br/>HMAC-verified"]
-  poll["Poller<br/>(fallback, cron)"]
-  cli["CLI: nightshift enqueue"]
+  hook["Api: webhook listener :8081<br/>HMAC-verified, allow-listed"]
+  poll["Dispatcher: poller<br/>(fallback, cron)"]
+  cli["CLI: nightshift enqueue<br/>(allow-listed)"]
   q[("Postgres queue<br/>caps: global / repo / account<br/>one active shift per issue")]
-  dash["Angular dashboard<br/>REST + SSE"]
+  dash["Angular dashboard (slice 6)<br/>REST + SSE, :8080 behind a token"]
 
   human --> gh
   gh -- "issues.labeled" --> hook
@@ -90,19 +92,21 @@ flowchart LR
 The workbench has no arrow to the Gatekeeper on purpose. The Dispatcher fetches the output after
 the container has stopped, so untrusted code never has a route to the holder of the write token.
 
-### Walk through it (planned)
+### Walk through it
 
 1. **A human labels an issue.** Only a human applies `nightshift:ready`, and only for repos on the
    allow-list.
-2. **It is queued.** The webhook (HMAC-verified, deduplicated on the delivery and the label
-   event), the poller or `nightshift enqueue` insert one row. A unique index makes a second
-   active shift for the same issue impossible.
+2. **It is queued.** The webhook (HMAC-verified, deduplicated on the delivery id), the poller or
+   `nightshift enqueue` insert one row, all through one intake service that checks the repo against
+   `poller.repos` ([Intake](#intake-slice-5)). A unique index makes a second active shift for the
+   same issue impossible.
 3. **The Dispatcher claims it.** Claims are serialised by an advisory lock and respect the global,
    per-repo and per-account caps. Over-cap work waits.
 4. **Readiness is re-checked.** The Dispatcher reads the issue again with the read token: open,
    not a PR, still labelled, repo allow-listed, and not edited after the label event. The prompt
-   uses this fresh read, never the event's text. If any check fails the shift is skipped and the
-   reason recorded.
+   uses this fresh read, never the event's text. The label event GitHub reports is written onto the
+   shift, and a unique index skips a shift whose approval another shift already acted on. If any
+   check fails the shift is skipped and the reason recorded.
 5. **The base is cloned.** The Dispatcher clones without a checkout and reads `.nightshift.yml`
    at the base commit. It records the base SHA in the database.
 6. **A workbench starts.** The Docker sandbox creates a container from the profile in
@@ -257,13 +261,15 @@ Gatekeeper.
 | `ISandbox`, `FakeSandbox`, output archive reader; `HardeningPolicy`, `DockerSandbox`, reaper | `src/Nightshift.Sandbox/` | Docker API access | built (slices 3 and 4) |
 | Dispatcher: readiness, safe clone, Gatekeeper client, shift loop, reaper, Docker wiring | `src/Nightshift.Dispatcher/` | GitHub **read** token, gate key | built (slices 3 and 4), never run against real GitHub |
 | Gatekeeper: verifier, publisher, file verdict store, start-up checks | `src/Nightshift.Gatekeeper/` | GitHub **write** token, gate key | built (slices 2 and 4), not yet run against real GitHub |
-| Api: webhook, REST, SSE | `src/Nightshift.Api/` | webhook secret | placeholder |
-| CLI: `nightshift run-local`, `nightshift enqueue` (and a `doctor` stub) | `src/Nightshift.Cli/` | queue connection | built (slices 1 and 3) |
+| Api: webhook listener, dashboard listener and its guard (REST and SSE come in slice 6) | `src/Nightshift.Api/` | webhook secret, dashboard token, queue connection; no GitHub token | built (slice 5), never run against real GitHub |
+| Intake service (the allow-list and the workbench and base a shift gets), delivery-id table | `src/Nightshift.Queue/Intake/`, `WebhookDeliveries.cs` | queue connection | built (slice 5) |
+| Poller (fallback intake) | `src/Nightshift.Dispatcher/Intake/` | GitHub **read** token (the Dispatcher's) | built (slice 5), never run against real GitHub |
+| CLI: `nightshift run-local`, `nightshift enqueue` (and a `doctor` stub) | `src/Nightshift.Cli/` | queue connection | built (slices 1, 3 and 5) |
 | Agent host: prompt, adapter, rehearsal, guard hook | `agent-host/` | model credential | built (slice 1); host mode and sandbox mode (slice 4) |
 | Dashboard | `dashboard/` | nothing | Angular scaffold |
 | Workbench image | `images/workbench/` | | built locally by `build.sh` (slice 4), not published |
-| Compose stack, Docker socket proxy, service images | `deploy/`, `images/{dispatcher,gatekeeper,api}/` | | built (slice 4), run only with placeholder values |
-| Platform config | `nightshift.yml` | credential references | parsed by `PlatformConfig` (slice 3) |
+| Compose stack, Docker socket proxy, service images | `deploy/`, `images/{dispatcher,gatekeeper,api}/` | | built (slices 4 and 5), run only with placeholder values |
+| Platform config | `nightshift.yml` | credential references | parsed by `PlatformConfig` (slice 3; cron checked and webhook and dashboard credentials added in slice 5) |
 | Repo contract (this repo's own) | `.nightshift.yml` | | written; parsed by `RepoContract` |
 
 ## Trust boundaries
@@ -383,6 +389,147 @@ path. Every step appends an event to the shift's timeline.
 from `.env`). `nightshift enqueue --repo owner/name --issue N [--workbench claude] [--base main]`
 reads `NIGHTSHIFT_DB`, applies migrations and queues the issue. It exits 0 when queued, 3 for a
 duplicate and 2 for a setup error.
+
+## Intake (slice 5)
+
+Built and tested with fakes and a real Postgres in Docker; nothing here has seen real GitHub. Three ways
+in (the webhook, the poller, `nightshift enqueue`) end in one queue row through one service.
+
+### The allow-list and the intake service
+
+`poller.repos` in `nightshift.yml` is the list of repos Nightshift accepts work for, from **every** intake
+path. The key keeps its old name so existing files and tests do not churn; it is no longer only the poller's
+list (the file's comments say so). An issue of a repo that is not listed is refused at intake and the
+refusal is logged; nothing is queued, so a stranger cannot fill the queue. The Dispatcher checks the list
+again at claim time. The parser stays strict (unknown keys, a repo listed twice, a workbench that is not
+defined and a bad `trust` are refused with every problem listed), and `poller.cron` is now parsed with
+Cronos when the file loads, so a bad schedule stops the start instead of the first tick.
+
+`IntakeService` (`Nightshift.Queue/Intake/`) is the one code path for "may this repo and issue be queued,
+and with which workbench and base". It refuses a malformed repo or issue number, a repo that is not listed
+and an unknown workbench; otherwise it enqueues with the repo's `base` and `workbench` from the config (the
+CLI may override both) and hands back the repo's `trust`. A duplicate from the queue's unique index comes
+back as `already queued`, not as an error. **Host mode is not decided here:** a workbench profile does not
+say whether the agent runs on the host (only the Dispatcher's sandbox backend knows), so intake queues a
+`trust: sandbox` repo and the Dispatcher refuses to run it when it can only run in host mode (ADR 0005,
+unchanged from slice 3). Host mode stays reachable only through `trust: owner`.
+
+### The webhook listener
+
+`POST /webhook/github` on its own port, **8081** by default. Checks run cheapest first and nothing is
+parsed before the signature is verified:
+
+1. The path and method must be exactly `POST /webhook/github`; everything else on that port is 404.
+2. `Content-Type` must be `application/json` (a charset parameter is fine), or 415.
+3. A body over 1 MiB (declared or read) is 413. At most 1 MiB + 1 byte is read.
+4. `X-Hub-Signature-256` must be `sha256=` and 64 hex characters, and equal the HMAC-SHA256 of the **raw
+   body bytes** with the webhook secret, compared with `CryptographicOperations.FixedTimeEquals`. A missing,
+   malformed or wrong signature is 401, and so is a body whose JSON was re-serialised after signing.
+5. `X-GitHub-Delivery` (a GUID) and `X-GitHub-Event` must be well formed, or 400. The delivery id is
+   inserted into `webhook_deliveries` (primary key, with `received_at`); a repeat is **200 `duplicate`**
+   and is not processed. Ids older than 7 days are pruned at start and hourly. If anything fails after
+   the insert (the database, say) the id is deleted and the answer is 503, so GitHub's redelivery is
+   processed.
+6. `ping` is 200 `pong`. `issues` is parsed (depth limit 32, malformed JSON is 400). Only `action:
+   labeled` with `label.name` equal to `nightshift:ready` goes on; other actions and other labels are
+   202 `ignored`, and so is any other event. A payload of the wrong shape is 202 `refused`.
+7. An `issue.pull_request` is 202 `refused`. The repo (`repository.full_name`, which must look like
+   `owner/name`) goes to the intake service: not listed is 202 `refused` with the reason
+   `repo_not_allowed`; queued is 202 `queued`; an issue that already has an active shift is 200
+   `already_queued`.
+
+**What is taken from the payload:** the repo's full name, the issue number and whether it is a pull
+request. The row stores the repo, the issue, the source `webhook` and the label event id
+`webhook:<delivery id>` (the payload has no label event time or id). The title, the body, the sender and
+every other field are never read, stored, logged or echoed: the Dispatcher re-reads the issue at claim
+time. A response is a status word and a fixed reason code, such as `{"status":"ignored","reason":
+"not_the_ready_label"}`; it never contains payload text or the signature.
+
+**The secret** is the credential `NIGHTSHIFT_WEBHOOK_SECRET` in `nightshift.yml`, resolved through
+`ICredentialResolver` from the Api's configuration (environment, user secrets or a file). Outside
+Development the Api refuses to start without it, or with one shorter than 16 characters (and says so
+without printing the value). In Development an absent secret makes the webhook answer 503. It is a
+reserved credential name, so a workbench can never be given it.
+
+### One label event, three paths
+
+The webhook's label event id is a placeholder, because GitHub's own id for the event is not in the
+payload, while the poller reads the real one (`LABELED_EVENT` node id) from the timeline. So that one
+approval cannot run twice just because two paths saw it, the Dispatcher writes the id its fresh read found
+onto the shift when readiness passes (`ShiftQueue.RecordLabelEventAsync`), and the existing
+`(repo, issue, label_event_id)` unique index decides: a shift whose approval another shift already
+holds is skipped with "this label event was already handled", and the poller (which queues with the real id)
+cannot queue a finished approval again. Remove and re-apply the label to run an issue again. Worth knowing:
+a webhook shift and a poller shift for the same approval can both be queued, if the first has finished
+before the second is queued and its row did not yet carry the real id; the second is then skipped at
+claim time, at the cost of one extra skipped row.
+
+### The poller
+
+`IssuePoller` is a `BackgroundService` in the **Dispatcher**, which holds the read token (the Api must
+not). On `poller.cron` (five fields, UTC) it lists the open issues labelled `nightshift:ready` in every
+listed repo through `IReadyIssueLister`, implemented by `GitHubIssueReader` with a GraphQL query (the
+Dispatcher already talks GraphQL over `HttpClient` and has no Octokit; a list method was added there
+instead of a second client), at most 4 pages of 50 per repo per tick. It asks only for issue numbers and
+label events, never titles or bodies, skips pull requests, and queues each issue with
+the real label event id as `source: poller`. An issue whose label event is not among the last 20 is
+skipped and logged (the Dispatcher would skip it too). It is off while `poller.repos` is empty. Each tick
+starts 0 to 30 seconds (`Dispatcher:Poller:MaxJitter`) after the cron instant; one loop runs the ticks,
+so they never overlap, and a tick that overruns an instant just waits for the next one after it ends;
+a tick in which any repo could not be listed (or an issue could not be queued) adds a backoff of 30
+seconds, doubling per consecutive failed tick up to 15 minutes. Tests use a fake lister and a fake
+clock (`FakeTimeProvider`).
+
+### Two listeners, one process
+
+The Api has two Kestrel endpoints, `127.0.0.1:8081` (webhook) and `127.0.0.1:8080` (dashboard), and
+routes by the connection's **local port**, not by anything in the request (`MapWhen` on
+`Connection.LocalPort`). The webhook branch has one handler and the dashboard branch its own pipeline,
+so a route that is not mapped in a branch does not exist there: the webhook route is a 404 on the
+dashboard port even with a valid signature and a forged `Host: 127.0.0.1:8081`, and `/api/v1/whoami` and
+`/livez` are 404 on the webhook port. A connection to any other port gets 404. Both are tested on
+TestServer (the port is injected by a test-only startup filter) and on real Kestrel sockets. `Api:BindAddress`
+is loopback by default; the container sets `0.0.0.0` inside its own namespace and compose publishes each
+port on the host's `127.0.0.1` only. Tunnel only the webhook port.
+
+### The dashboard listener's guard
+
+Slice 6 brings the pages; slice 5 builds the guard and one endpoint, `GET /api/v1/whoami`, which answers
+`{"ok":true}`. Every request to the dashboard port passes, in order:
+
+1. `GET`/`HEAD /livez` answers 200 to anyone (compose's healthcheck sends no `Host` and no token). This
+   exists on the dashboard port only.
+2. The `Host` header must be on the allow-list, by default `127.0.0.1:<port>` and `localhost:<port>`
+   (`Api:DashboardAllowedHosts` replaces the list), or the answer is **421**. This stops DNS rebinding:
+   a page that rebinds its own name to 127.0.0.1 sends that name as `Host`.
+3. `Authorization: Bearer <token>`, equal to `NIGHTSHIFT_DASHBOARD_TOKEN` (hashed, then compared in constant
+   time), or **401** with `WWW-Authenticate: Bearer`. There are no cookies and a token in a query string
+   is ignored. Required outside Development (the Api will not start without it); in Development an
+   absent token means no token is asked for, with a warning logged, and the `Host` check still applies.
+4. `POST`, `PUT`, `PATCH` and `DELETE` need `Content-Type: application/json`, or **415**, so an HTML form
+   cannot forge one.
+
+There is no CORS middleware at all: a preflight gets no `Access-Control-Allow-*` header (it is refused
+by the token check, or by routing, depending on whether it carries a token). Every response, on both
+listeners, carries `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+`Cache-Control: no-store`, `X-Frame-Options: DENY`, `Cross-Origin-Resource-Policy: same-origin` and the
+CSP `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`. Slice 6 loosens
+the CSP for its own pages, to the dashboard's own origin only.
+
+### `nightshift enqueue`
+
+Uses the same intake service. A repo that is not in `poller.repos` is refused (exit code 4, before a
+database connection is opened); the workbench and base default to the repo's entry. The old behaviour of
+queueing it with a note is gone, because it let anyone with CLI access fill the queue with shifts that
+would only be skipped.
+
+### Starting without the stack
+
+The Api needs a database (`NIGHTSHIFT_DB` or `ConnectionStrings:Queue`), applies the queue migrations
+itself at start (the migrator takes a Postgres advisory lock now, so the Api and the Dispatcher starting
+together is safe), and reads `nightshift.yml` from `Api:ConfigPath`. `dotnet run --project src/Nightshift.Api`
+with `ASPNETCORE_ENVIRONMENT=Development` runs it without the two secrets, which turns the matching
+features off.
 
 ## The rehearsal
 
@@ -630,7 +777,7 @@ services under the project name `nightshift`:
 | `docker-proxy` | `wollomatic/socket-proxy:1`, pinned by digest | The only service with `/var/run/docker.sock`. Lets the Dispatcher make an allow-listed set of Docker API calls and nothing else |
 | `dispatcher` | built from `images/dispatcher/` | Claims shifts, clones, runs the workbench through the proxy, hands the result to the Gatekeeper. Has git, no Docker CLI |
 | `gatekeeper` | built from `images/gatekeeper/` | Verifies the bundle and opens the draft PR. Has git and gitleaks. Listens on `0.0.0.0:7171` inside its container and publishes no port |
-| `api` | built from `images/api/` | A placeholder that answers `/livez`. Published on `127.0.0.1:8080` |
+| `api` | built from `images/api/` | The webhook listener (8081) and the dashboard listener (8080), see [Intake](#intake-slice-5). Both published on `127.0.0.1` only. Gets the database, the webhook secret, the dashboard token and `nightshift.yml` read-only |
 
 Every service we build runs with a read-only root, `cap_drop: [ALL]`, `no-new-privileges`, a
 memory-backed `/tmp`, memory and pids limits and a numeric non-root user (the Dispatcher's clones and
@@ -646,9 +793,11 @@ flowchart LR
   gh[(GitHub)]
   sock[/"/var/run/docker.sock"/]
 
-  subgraph queue["queue"]
+  subgraph queue["queue (internal)"]
     pg[("postgres")]
-    api["api<br/>127.0.0.1:8080"]
+  end
+  subgraph edge["edge"]
+    api["api<br/>127.0.0.1:8080 and :8081"]
   end
   subgraph dockernet["docker (internal)"]
     proxy["docker-proxy<br/>(the only socket holder)"]
@@ -667,10 +816,12 @@ flowchart LR
   gk -- "gatekeeper-egress network: push, open draft PR" --> gh
 ```
 
-- `queue` carries Postgres, the Dispatcher and the Api. It is not `internal`, because Docker cannot
-  publish a port from a network that is internal and the Api publishes one. The cost: Postgres and
-  the Api have a route out through that network's NAT. Splitting a loopback-only edge network off
-  for the Api would remove it, and is a small change when the Api grows real listeners.
+- `queue` carries Postgres, the Dispatcher and the Api, and is `internal: true`: no route out of it.
+  Docker still publishes a port of a service that is also on a non-internal network, so the Api is
+  on a second network, `edge`, which carries nothing but the Api's two published ports on
+  `127.0.0.1`. Checked with `docker compose up` and placeholder values: `queue` showed
+  `Internal=true`, both ports answered on loopback, and the Api reached Postgres. Postgres therefore
+  has no route out, and the Api's only route out is `edge`'s NAT (it makes no outbound calls).
 - `docker` and `gate` are `internal: true`: no route out of either.
 - `egress` (Dispatcher only) and `gatekeeper-egress` (Gatekeeper only) are separate networks, so the
   two cannot reach each other over their way out. The Gatekeeper is on neither `queue` nor `docker`.
@@ -683,7 +834,7 @@ flowchart LR
 | `dispatcher` | no (reaches the proxy) | **yes** | no | yes | **yes**, handed to a workbench by name | yes |
 | `gatekeeper` | no | no | **yes** | yes | no | no |
 | `postgres` | no | no | no | no | no | yes |
-| `api` | no | no | no | no | no | no (yet) |
+| `api` | no | no | no | no | no | yes (webhook secret and dashboard token too) |
 
 Secrets enter only through the environment of `docker compose` (the gitignored `.env`, or the shell).
 The compose file holds `${NAME}` references and `:?` markers that stop a render when a required value is
@@ -751,17 +902,15 @@ as in host mode. It refuses `host-login`. The first real GitHub run is still ahe
 
 ## What is not built
 
-Everything except slices 1 to 4 (see [What runs today](#what-runs-today-host-mode-slice-1) and [the Gatekeeper](#the-gatekeepers-checks)). The rows
+Everything except slices 1 to 5 (see [What runs today](#what-runs-today-host-mode-slice-1) and [the Gatekeeper](#the-gatekeepers-checks)). The rows
 are in build order; the slices are in the [v0 plan](superpowers/plans/2026-12-04-nightshift-v0.md).
 
 | Not built | Owner |
 |---|---|
 | Pushing the workbench image and pinning it in `nightshift.yml` (`build.sh` prints a local image id; the owner builds it, and nothing is pushed) | Slice 4, owner |
 | First real GitHub run, in sandbox mode | Slice 4 |
-| Closing the `queue` network (an edge network for the Api) and limiting the Gatekeeper's egress to GitHub | Slice 5, roadmap |
+| Limiting the Gatekeeper's egress to GitHub (its network still has a route to anywhere) | Roadmap |
 | Guard hook installed as managed settings in the workbench image (slice 1 passes it with `--settings`) | Slices 1b and 4 |
-| Webhook intake with HMAC, poller fallback, the Api listener split | Slice 5 |
-| Dashboard authentication | Slice 5 |
 | Dashboard pages, REST and SSE | Slice 6 |
 | Evals with held-out tests | Slice 7 |
 | Egress proxy, other agent adapters, Kubernetes, judges | [Roadmap](roadmap/README.md), not scheduled |
@@ -794,8 +943,16 @@ are in build order; the slices are in the [v0 plan](superpowers/plans/2026-12-04
   ARM: the `linux_arm64` gitleaks stage was never built). The real gitleaks ran only as `gitleaks
   version` inside the image. Git in the images is the distribution's package on build day, not pinned.
   Egress is open from the Dispatcher, from the Gatekeeper (anywhere, not only GitHub) and, through the
-  `queue` network, from Postgres and the Api. First-write-wins in the verdict store is tested within one
+  `edge` network, from the Api. First-write-wins in the verdict store is tested within one
   process only.
+- Slice 5 (intake): no real GitHub. The webhook was exercised with generated payloads signed with a
+  generated secret (in-process, on real Kestrel sockets, and against the stack's published ports with
+  placeholder values); no real delivery arrived, and `gh webhook forward` was not run (`gh` is not
+  installed here, so its flags in the README are from knowledge). The poller's GraphQL listing query was only
+  tested against canned responses. The Dispatcher's check that a label event is not handled twice
+  relies on GitHub's own event id, which has only been seen in canned data. A stale `pgdata` volume
+  from an earlier run with another `POSTGRES_PASSWORD` makes the Api and Dispatcher fail to start
+  (`28P01`); `npx task stack-up` then needs a fresh volume or the matching password.
 - Slice 1b: the workspace tmpfs must be mounted `exec`, or git silently skips the repo's hooks (the
   rehearsal fails closed on that). The slice 4 exposure test confirms `/workspace` is the one place an
   agent can run a program it wrote; that is a known gap, not an unknown one.

@@ -157,6 +157,24 @@ public sealed partial class ShiftProcessor
             return;
         }
 
+        // The label event is what a human approved. Intake stored a placeholder (a webhook delivery id, or nothing); the
+        // real event id goes in now, and the unique index makes "this approval was already acted on" exact across paths.
+        var labelOutcome = await _queue.RecordLabelEventAsync(shift.Id, _dispatcherId, shift.Attempt, snapshot.ReadyLabelEventId!, ct);
+        if (labelOutcome == LabelEventOutcome.LeaseLost)
+        {
+            state.LeaseLost = true;
+            LogLeaseLost(shift.ShiftId);
+            return;
+        }
+
+        if (labelOutcome == LabelEventOutcome.AlreadyHandled)
+        {
+            const string handled = "this label event was already handled by another shift; remove and re-apply the label to run the issue again";
+            await EventAsync(shift, "skipped", new { reason = handled });
+            await FinishAsync(state, ShiftState.Skipped, handled);
+            return;
+        }
+
         await EventAsync(shift, "ready", new { labelled_at = snapshot.ReadyLabeledAt, last_edited_at = snapshot.LastEditedAt });
 
         var repoConfig = _config.FindRepo(shift.Repo)!;

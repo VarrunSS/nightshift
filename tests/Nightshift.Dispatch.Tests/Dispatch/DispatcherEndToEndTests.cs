@@ -201,6 +201,27 @@ public sealed class DispatcherEndToEndTests(PostgresFixture postgres)
     }
 
     [DockerGitFact]
+    public async Task AnApprovalThatWasAlreadyActedOnIsSkippedWhicheverIntakePathItArrivedBy()
+    {
+        await using var world = await DispatchWorld.CreateAsync(postgres);
+        world.Sandbox.OnRun = (request, _) => Task.FromResult(DispatchWorld.ResultOnly(request, ShiftStatus.NoChanges, "nothing to do"));
+        await world.Service.StartAsync(CancellationToken.None);
+        // The first shift (say the webhook's) runs to the end on the label event GitHub calls LE_1.
+        var first = await world.EnqueueAsync();
+        Assert.Equal(ShiftState.Succeeded, (await world.WaitFinalAsync(first)).State);
+        Assert.Equal("LE_1", (await world.Queue.GetAsync(first))!.LabelEventId);
+
+        // The poller (or the CLI) then queues the same issue again for the same approval. It must not run twice.
+        var second = Assert.IsType<Enqueued>(await world.Queue.EnqueueAsync(new EnqueueRequest("owner/app", 1, "CLAUDE_CODE_OAUTH_TOKEN", "claude", "poller", "main"))).Id;
+
+        var shift = await world.WaitFinalAsync(second);
+
+        Assert.Equal(ShiftState.Skipped, shift.State);
+        Assert.Contains("already handled", shift.Reason, StringComparison.Ordinal);
+        Assert.Single(world.Sandbox.Requests);
+    }
+
+    [DockerGitFact]
     public async Task NoChangesSucceedsWithoutTheGatekeeper()
     {
         await using var world = await DispatchWorld.CreateAsync(postgres);

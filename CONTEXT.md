@@ -13,7 +13,8 @@ Everything from the empty skeleton to the first working path from a labelled iss
 The slices are in the [v0 plan](docs/superpowers/plans/2026-12-04-nightshift-v0.md). Slice 0, the
 skeleton with its docs and tooling, is done. Slice 1, an agent host that runs Claude in host mode
 on a local clone (`nightshift run-local`), is built and is the first thing that does real work;
-the real-CLI check is still the owner's to run.
+the real-CLI check is still the owner's to run. Slice 5, intake (the repo allow-list, the webhook,
+the poller and the dashboard listener's guard), is built and tested against fakes.
 
 ## Language
 
@@ -126,6 +127,28 @@ _Avoid_: "local mode" (sandbox mode runs locally too)
 **Sandbox mode**:
 Running the agent in a workbench container with the hardening floor, using a token you generated
 with `claude setup-token`. The only mode the queue uses by default.
+
+**Allow-list**:
+The repos listed under `poller.repos` in `nightshift.yml`, the only repos Nightshift accepts work
+for. The webhook, the poller and `nightshift enqueue` all check it before queueing, and the
+Dispatcher checks it again at claim time. The key keeps the poller's name for historical reasons.
+_Avoid_: "whitelist"
+
+**Intake**:
+The ways an issue gets into the queue: the webhook, the poller and `nightshift enqueue`. All three go
+through one intake service, which applies the allow-list and picks the repo's workbench and base.
+Intake queues only identifiers (repo, issue number, a label event or delivery id), never the
+issue's text.
+
+**Webhook listener** and **dashboard listener**:
+The Api's two endpoints, on separate ports (8081 and 8080) and separate pipelines. The webhook
+listener serves only `POST /webhook/github`, verified by HMAC, and is the only one that may be
+tunnelled to the internet. The dashboard listener serves the dashboard behind a `Host` check and a
+per-install bearer token.
+
+**Poller**:
+The fallback intake, a cron-driven loop in the Dispatcher that queues open `nightshift:ready` issues
+of the allow-listed repos, to catch webhook deliveries that were missed.
 
 **Platform**:
 The long-lived part of an install: the queue and its database, the Api, the Dispatcher and the

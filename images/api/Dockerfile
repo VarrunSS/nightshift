@@ -1,4 +1,4 @@
-# The Nightshift Api. A placeholder until its slice lands: it answers /livez and nothing else.
+# The Nightshift Api: the webhook listener (8081) and the dashboard listener (8080), see docs/design.md.
 #
 # Build from the repository root (the context is trimmed by images/api/Dockerfile.dockerignore):
 #   docker build -f images/api/Dockerfile -t nightshift-api:local .
@@ -21,13 +21,15 @@ RUN dotnet publish src/Nightshift.Api/Nightshift.Api.csproj -c Release -o /out -
 FROM ${ASPNET_IMAGE}@${ASPNET_DIGEST} AS final
 COPY --from=build /out /app
 
-# Nothing here writes outside /tmp, so the root filesystem can be read-only. It listens on all
-# interfaces of its container; compose publishes it on the host's loopback only.
-ENV ASPNETCORE_URLS=http://0.0.0.0:8080 \
+# Nothing here writes outside /tmp, so the root filesystem can be read-only. The two ports come from
+# Api__DashboardPort and Api__WebhookPort (8080 and 8081 by default) and Api__BindAddress; compose sets
+# the bind address to 0.0.0.0 inside the container and publishes each port on the host's loopback only.
+# The aspnet image's own ASPNETCORE_HTTP_PORTS is emptied so only the Api's two listeners exist.
+ENV ASPNETCORE_HTTP_PORTS= \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_NOLOGO=1 \
     HOME=/tmp
 WORKDIR /app
 USER 1654:1654
-EXPOSE 8080
+EXPOSE 8080 8081
 ENTRYPOINT ["dotnet", "Nightshift.Api.dll"]

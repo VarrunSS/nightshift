@@ -163,6 +163,8 @@ public sealed class PlatformConfigTests
     [InlineData("NIGHTSHIFT_GITHUB_READ_TOKEN")]
     [InlineData("NIGHTSHIFT_GITHUB_WRITE_TOKEN")]
     [InlineData("NIGHTSHIFT_GATE_KEY")]
+    [InlineData("NIGHTSHIFT_WEBHOOK_SECRET")]
+    [InlineData("NIGHTSHIFT_DASHBOARD_TOKEN")]
     public void TheTrustedServicesCredentialsCanNeverGoToAWorkbench(string name)
     {
         var problems = Problems(Replace("credentials: [CLAUDE_CODE_OAUTH_TOKEN]", $"credentials: [CLAUDE_CODE_OAUTH_TOKEN, {name}]"));

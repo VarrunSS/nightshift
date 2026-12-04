@@ -23,15 +23,20 @@ limits:
   # it would trip that limit sooner and pause both.
   per_account: 1
 
-# The poller is the fallback intake: on each cron tick it queues open `nightshift:ready` issues
-# of the repos listed here. The webhook is the main path; the poller catches missed deliveries.
-# It stays off while `repos` is empty. Only repos you trust belong here. Example:
+# The repos Nightshift accepts work for, from every way in: the webhook, the poller and
+# `nightshift enqueue` all check this list (the key is `poller.repos` for historical reasons; it is
+# the single intake allow-list). An issue of a repo that is not listed is refused at intake and the
+# refusal is logged; nothing is queued. The Dispatcher checks the list again when it claims a shift.
+# Only repos you trust belong here. Example:
 #   repos:
 #     - name: owner/name          # the repo
 #       base: main                # the branch shifts start from (default: main)
 #       workbench: claude         # which profile below runs the shift (default: claude)
 #       trust: owner              # sandbox (default): the agent must run in a Docker sandbox;
 #                                 # owner: host mode is acceptable because only you label issues
+# The poller is the fallback intake: on each cron tick the Dispatcher queues the open
+# `nightshift:ready` issues of the listed repos, which catches webhook deliveries that were missed.
+# It stays off while `repos` is empty. `cron` is a standard five-field expression, in UTC.
 poller:
   cron: "*/5 * * * *"
   repos: []
@@ -53,6 +58,12 @@ credentials:
   NIGHTSHIFT_GITHUB_WRITE_TOKEN: env:NIGHTSHIFT_GITHUB_WRITE_TOKEN
   # Shared by the Dispatcher and the Gatekeeper, so only the Dispatcher can hand over a bundle.
   NIGHTSHIFT_GATE_KEY: env:NIGHTSHIFT_GATE_KEY
+  # Held by the Api alone: the secret GitHub signs webhook deliveries with (HMAC-SHA256). Set the same
+  # value on the webhook in GitHub. Required by the Api outside Development. Never a workbench's.
+  NIGHTSHIFT_WEBHOOK_SECRET: env:NIGHTSHIFT_WEBHOOK_SECRET
+  # Held by the Api alone: the per-install bearer token the dashboard listener requires. Generate a
+  # random value. Required by the Api outside Development. Never a workbench's.
+  NIGHTSHIFT_DASHBOARD_TOKEN: env:NIGHTSHIFT_DASHBOARD_TOKEN
 
 # A workbench is the fixed shape a shift runs in. It comes from this file only. The Docker
 # backend refuses to start a workbench that breaks the hardening floor in ADR 0003: non-root user,

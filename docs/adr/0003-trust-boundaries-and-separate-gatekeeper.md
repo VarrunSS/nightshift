@@ -160,3 +160,18 @@ tested.
 - That the hardening floor holds on Docker Desktop for Windows: slice 4A ran it there (conformance
   suite, exposure test, end-to-end with a fake agent). Not run: Linux hosts, rootful Docker Engine,
   the gVisor runtime, the socket proxy, or the real `claude` CLI inside the image.
+
+## Amended (2026-12-04, slice 5: intake)
+
+Amendment 7 is built, with these differences from how it was first written:
+
+- The two listeners are two Kestrel endpoints of one Api process, told apart by local port
+  (webhook 8081, dashboard 8080, both on loopback by default). The webhook route does not exist on
+  the dashboard port, and the dashboard port answers nothing on the webhook port.
+- The dashboard guard checks the `Host` header (421), a bearer token (401, constant-time compare),
+  and that state-changing requests are JSON (415). There are no cookies and no CORS. `/livez` is the
+  one unauthenticated path, on the dashboard port only.
+- The `queue` network is now `internal: true`; the Api is also on an `edge` network that carries its
+  two published loopback ports. The Api holds no GitHub token, gate key or Docker access.
+- The webhook enqueues only the repo, the issue number and the delivery id. `poller.repos` is the single
+  allow-list for the webhook, the poller and the CLI; a repo not on it is refused and logged.
