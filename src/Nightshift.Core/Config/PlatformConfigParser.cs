@@ -14,7 +14,7 @@ internal static partial class PlatformConfigParser
     private static readonly string[] PollerKeys = ["cron", "repos"];
     private static readonly string[] RepoKeys = ["name", "base", "workbench", "trust"];
     private static readonly string[] WorkbenchKeys =
-        ["agent", "auth", "credentials", "image", "command", "memory", "cpus", "pids", "workspace", "timeout", "internal"];
+        ["agent", "auth", "credentials", "image", "command", "memory", "cpus", "pids", "workspace", "timeout", "internal", "network"];
 
     public static PlatformConfig Parse(string yaml)
     {
@@ -414,6 +414,8 @@ internal static partial class PlatformConfigParser
         var pids = 0;
         var timeout = TimeSpan.Zero;
         var isInternal = false;
+        var internalGiven = false;
+        var noNetwork = false;
 
         foreach (var (keyNode, valueNode) in map.Children)
         {
@@ -513,10 +515,22 @@ internal static partial class PlatformConfigParser
                     if (valueNode is YamlScalarNode { Style: ScalarStyle.Plain, Value: "true" or "false" } flag)
                     {
                         isInternal = flag.Value == "true";
+                        internalGiven = true;
                     }
                     else
                     {
                         problems.Add($"{where}.internal must be true or false");
+                    }
+
+                    break;
+                case "network":
+                    if (valueNode is YamlScalarNode { Style: ScalarStyle.Plain, Value: "none" })
+                    {
+                        noNetwork = true;
+                    }
+                    else
+                    {
+                        problems.Add($"{where}.network must be none (or left out: the workbench then gets its own network, see internal)");
                     }
 
                     break;
@@ -553,6 +567,21 @@ internal static partial class PlatformConfigParser
 
         ValidateAuth(where, agent, auth, creds, problems);
 
+        if (noNetwork)
+        {
+            if (agent == WorkbenchProfile.AgentClaudeCode)
+            {
+                problems.Add($"{where}.network: none cannot be used with claude-code, which has to reach the model API");
+            }
+
+            if (internalGiven && !isInternal)
+            {
+                problems.Add($"{where}: network: none and internal: false contradict each other (no network at all means no route out)");
+            }
+
+            isInternal = true;
+        }
+
         if (workspace > 0 && memory > 0 && workspace >= memory)
         {
             problems.Add($"{where}.workspace must be smaller than memory (the workspace is memory-backed)");
@@ -563,7 +592,7 @@ internal static partial class PlatformConfigParser
             return null;
         }
 
-        return new WorkbenchProfile(name, agent, auth, creds, image, command, memory, cpus, pids, workspace, timeout, isInternal, unusable);
+        return new WorkbenchProfile(name, agent, auth, creds, image, command, memory, cpus, pids, workspace, timeout, isInternal, unusable, noNetwork);
     }
 
     private static void ValidateAuth(string where, string? agent, string? auth, List<string> creds, List<string> problems)

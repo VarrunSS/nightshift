@@ -1,0 +1,11 @@
+# One eval case: an issue on a repo at a fixed commit, and tests the agent never sees.
+# The format is documented in evals/README.md.
+version: 1
+id: slugify-edges
+title: slugify trims stray hyphens, folds accents and gains a maxLength option
+issue: issue.md
+repo: repo
+held_out: held_out
+held_out_command: node --test spec/slugify.spec.js
+timeout: 20m
+max_commits: 3

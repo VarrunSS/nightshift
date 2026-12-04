@@ -25,7 +25,7 @@ public sealed record OutputArchive(IReadOnlyDictionary<string, byte[]> Files, IR
 
 /// <summary>
 /// Reads the tar a workbench's output directory comes back as (Docker's archive API) and keeps only
-/// regular files with the four allowed names, within their size caps. The stream is untrusted
+/// regular files with the allowed names (see SandboxFiles), within their size caps. The stream is untrusted
 /// (ADR 0003): a symlink, hardlink, device, FIFO or path traversal anywhere in it refuses the whole
 /// archive, and other regular files are skipped unread.
 /// </summary>

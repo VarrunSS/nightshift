@@ -22,7 +22,11 @@ public static class HardeningProbe
             var names = WorkbenchNames.For(request.ShiftId, request.Attempt, workbench.Name);
             problems.AddRange(HardeningPolicy.Validate(WorkbenchContainer.Create(request, names, user)).Select(p => $"{workbench.Name}: {p}"));
             problems.AddRange(HardeningPolicy.ValidateLoader(WorkbenchContainer.CreateLoader(request, names)).Select(p => $"{workbench.Name} (loader): {p}"));
-            problems.AddRange(HardeningPolicy.ValidateNetwork(WorkbenchContainer.CreateNetwork(workbench)).Select(p => $"{workbench.Name} (network): {p}"));
+            if (!workbench.NoNetwork)
+            {
+                problems.AddRange(HardeningPolicy.ValidateNetwork(WorkbenchContainer.CreateNetwork(workbench)).Select(p => $"{workbench.Name} (network): {p}"));
+            }
+
             problems.AddRange(HardeningPolicy.ValidateVolume(WorkbenchContainer.CreateVolume(names.InputVolume, request.ShiftId, request.Attempt, workbench.Name)).Select(p => $"{workbench.Name} (volume): {p}"));
         }
 

@@ -280,7 +280,12 @@ public sealed partial class DockerSandbox : ISandbox, IDisposable
             }
         }
 
-        await EnsureNetworkAsync(request.Workbench, ct);
+        if (!request.Workbench.NoNetwork)
+        {
+            // A workbench with no network (the eval judge) has no network object to make: the container starts with only a loopback interface.
+            await EnsureNetworkAsync(request.Workbench, ct);
+        }
+
         await EnsureVolumeAsync(names.InputVolume, request, ct);
         owned.Volumes.Add(names.InputVolume);
         await EnsureVolumeAsync(names.OutputVolume, request, ct);
@@ -454,7 +459,7 @@ public sealed partial class DockerSandbox : ISandbox, IDisposable
         {
             await using (var file = new FileStream(tempInput, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                await InputArchive.WriteInputAsync(file, request.InputJson, request.Checkout.BareRepoPath, ct);
+                await InputArchive.WriteInputAsync(file, request.InputJson, request.Checkout.BareRepoPath, request.ExtraInputFiles, ct);
             }
 
             await using (var file = new FileStream(tempOut, FileMode.Create, FileAccess.Write, FileShare.None))

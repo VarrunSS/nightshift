@@ -99,17 +99,19 @@ public static class WorkbenchContainer
                 NanoCPUs = (long)Math.Round(profile.Cpus * 1_000_000_000d),
                 PidsLimit = profile.Pids,
                 AutoRemove = false,
-                NetworkMode = names.Network,
+                NetworkMode = profile.NoNetwork ? HardeningPolicy.NoNetworkMode : names.Network,
                 LogConfig = new LogConfig
                 {
                     Type = "json-file",
                     Config = new Dictionary<string, string> { ["max-size"] = "10m", ["max-file"] = "2" },
                 },
             },
-            NetworkingConfig = new NetworkingConfig
-            {
-                EndpointsConfig = new Dictionary<string, EndpointSettings> { [names.Network] = new EndpointSettings() },
-            },
+            NetworkingConfig = profile.NoNetwork
+                ? null
+                : new NetworkingConfig
+                {
+                    EndpointsConfig = new Dictionary<string, EndpointSettings> { [names.Network] = new EndpointSettings() },
+                },
         };
     }
 

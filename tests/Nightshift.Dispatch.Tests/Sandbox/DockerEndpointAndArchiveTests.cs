@@ -1,4 +1,5 @@
 using System.Formats.Tar;
+using Nightshift.Sandbox;
 using Nightshift.Sandbox.Docker;
 
 namespace Nightshift.Dispatch.Tests.Sandbox;
@@ -66,6 +67,54 @@ public sealed class InputArchiveTests
         await InputArchive.WriteInputAsync(stream, "{}"u8.ToArray(), SandboxTestSupport.EmptyRepo(), CancellationToken.None);
 
         Assert.DoesNotContain(await ReadAsync(stream), e => e.Key.Contains("hooks", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ExtraFilesGoInUnderTheirDirectoriesOwnedByTheWorkbenchUserAndNeverExecutable()
+    {
+        using var stream = new MemoryStream();
+        var extra = new Dictionary<string, byte[]> { ["held_out/spec/a.js"] = "x"u8.ToArray(), ["judge-input.json"] = "{}"u8.ToArray() };
+
+        await InputArchive.WriteInputAsync(stream, "{}"u8.ToArray(), SandboxTestSupport.EmptyRepo(), extra, CancellationToken.None);
+
+        var entries = await ReadAsync(stream);
+        Assert.Contains("held_out/spec/a.js", entries.Keys);
+        Assert.Contains("held_out", entries.Keys.Select(k => k.TrimEnd('/')));
+        Assert.Contains("held_out/spec", entries.Keys.Select(k => k.TrimEnd('/')));
+        Assert.Contains("judge-input.json", entries.Keys);
+        Assert.All(entries.Values, e => Assert.Equal((InputArchive.WorkbenchId, InputArchive.WorkbenchId), (e.Uid, e.Gid)));
+        Assert.All(entries.Values, e => Assert.Equal(0, (int)(e.Mode & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite))));
+        Assert.All(
+            entries.Values.Where(e => e.Type == TarEntryType.RegularFile && !e.Name.StartsWith("repo.git", StringComparison.Ordinal)),
+            e => Assert.Equal(0, (int)(e.Mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute))));
+    }
+
+    [Theory]
+    [InlineData("../x")]
+    [InlineData("a/../x")]
+    [InlineData("/etc/x")]
+    [InlineData("a//b")]
+    [InlineData("a\\b")]
+    [InlineData("C:x")]
+    [InlineData("")]
+    [InlineData("input.json")]
+    [InlineData("repo.git/HEAD")]
+    [InlineData("a/./b")]
+    public async Task AnExtraFileWithAPathThatIsNotAllowedRefusesTheWholeArchive(string path)
+    {
+        using var stream = new MemoryStream();
+        var extra = new Dictionary<string, byte[]> { [path] = "x"u8.ToArray() };
+
+        await Assert.ThrowsAsync<SandboxException>(() => InputArchive.WriteInputAsync(stream, "{}"u8.ToArray(), SandboxTestSupport.EmptyRepo(), extra, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task TooManyExtraFilesAreRefused()
+    {
+        using var stream = new MemoryStream();
+        var extra = Enumerable.Range(0, InputArchive.MaxExtraFiles + 1).ToDictionary(i => $"f{i}", _ => "x"u8.ToArray());
+
+        await Assert.ThrowsAsync<SandboxException>(() => InputArchive.WriteInputAsync(stream, "{}"u8.ToArray(), SandboxTestSupport.EmptyRepo(), extra, CancellationToken.None));
     }
 
     [Fact]

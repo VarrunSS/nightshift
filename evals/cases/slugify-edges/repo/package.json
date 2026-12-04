@@ -1,0 +1,10 @@
+{
+  "name": "slugkit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A tiny slug library for our blog.",
+  "scripts": {
+    "test": "node --test"
+  }
+}

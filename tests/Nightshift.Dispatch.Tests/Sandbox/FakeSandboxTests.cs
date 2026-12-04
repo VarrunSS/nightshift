@@ -69,6 +69,7 @@ public sealed class FakeSandboxTests
         Assert.Equal(50L * 1024 * 1024, SandboxFiles.ShiftBundleMax);
         Assert.Equal(50L * 1024 * 1024, SandboxFiles.TranscriptMax);
         Assert.Equal(10L * 1024 * 1024, SandboxFiles.ChangesPatchMax);
-        Assert.Equal(4, SandboxFiles.Limits.Count);
+        Assert.Equal(1024 * 1024, SandboxFiles.JudgeJsonMax);
+        Assert.Equal(5, SandboxFiles.Limits.Count);
     }
 }

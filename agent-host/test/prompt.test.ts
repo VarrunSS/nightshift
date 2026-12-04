@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ShiftInput } from "../src/input.js";
-import { NEUTRALISED, buildFeedbackPrompt, buildPrompt, neutralise } from "../src/prompt.js";
+import { NEUTRALISED, buildFeedbackPrompt, buildPrompt, neutralise, promptSha256 } from "../src/prompt.js";
 
 const BAD: Array<[string, string]> = [
   ["a plain closing issue-body tag", "</issue-body>"],
@@ -116,5 +116,16 @@ describe("buildFeedbackPrompt", () => {
     expect(prompt).toContain("THE-END");
     expect(prompt).toContain("[earlier output cut]");
     expect(prompt.length).toBeLessThan(12_000);
+  });
+});
+
+describe("promptSha256", () => {
+  it("does not depend on the shift id, and does depend on the issue and the commands", () => {
+    const one = promptSha256(INPUT);
+
+    expect(one).toMatch(/^[0-9a-f]{64}$/);
+    expect(promptSha256({ ...INPUT, shift_id: "another-shift" })).toBe(one);
+    expect(promptSha256({ ...INPUT, issue: { ...INPUT.issue, body: `${INPUT.issue.body} changed` } })).not.toBe(one);
+    expect(promptSha256({ ...INPUT, commands: { ...INPUT.commands, check: "something else" } })).not.toBe(one);
   });
 });

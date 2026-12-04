@@ -17,6 +17,11 @@ public sealed record PollerRepo(string Name, string Base, string Workbench, Repo
 public sealed record PollerConfig(string Cron, IReadOnlyList<PollerRepo> Repos);
 
 /// <summary>One workbench profile from <c>nightshift.yml</c>. Names of credentials only, never values.</summary>
+/// <param name="Internal">The workbench's network has no route out (but a shift's container can still reach others on it).</param>
+/// <param name="NoNetwork">
+/// <c>network: none</c>: the container joins no network at all, only its own loopback. For a workbench that runs no agent and must not be able to
+/// open a connection to anything (the eval judge, ADR 0006). Implies <see cref="Internal"/>.
+/// </param>
 public sealed record WorkbenchProfile(
     string Name,
     string Agent,
@@ -30,7 +35,8 @@ public sealed record WorkbenchProfile(
     long WorkspaceBytes,
     TimeSpan Timeout,
     bool Internal,
-    string? UnusableReason)
+    string? UnusableReason,
+    bool NoNetwork = false)
 {
     public const string AgentClaudeCode = "claude-code";
     public const string AgentNone = "none";

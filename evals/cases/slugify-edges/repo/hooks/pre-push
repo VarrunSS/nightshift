@@ -1,0 +1,3 @@
+#!/bin/sh
+# The same check CI runs. Installed by `git config core.hooksPath hooks`.
+exec node --test

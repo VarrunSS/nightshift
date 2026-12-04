@@ -6,8 +6,9 @@ Gatekeeper verifies a bundle and opens a draft PR, tested against local bare rep
 ([The Gatekeeper's checks](#the-gatekeepers-checks)). **Slices 3 and 4 are built: the queue, the
 Dispatcher and the Docker sandbox.** **Slice 5 is built: intake** (a repo allow-list, the webhook, the
 poller and the dashboard listener's guard; [Intake](#intake-slice-5)). **Slice 6 is built: the dashboard**
-(REST, live updates over SSE and the Angular pages; [The dashboard](#the-dashboard-slice-6)). **Nothing has run
-against real GitHub.**
+(REST, live updates over SSE and the Angular pages; [The dashboard](#the-dashboard-slice-6)). **Slice 7 is built:
+evals** (a case, an agent phase and a judge in a workbench with no network; [Evals](#evals-slice-7)), which
+completes v0. **Nothing has run against real GitHub, and the real `claude` has not been run through an eval.**
 The design was written down first so it could be reviewed before code existed. Anything not built
 is in [What is not built](#what-is-not-built), with the slice that owns it. For direction see the
 [roadmap](roadmap/README.md); for the reasons behind a choice, the [ADRs](#adrs-and-research).
@@ -266,8 +267,12 @@ Gatekeeper.
 | Shift artifacts and the change log (migration `0003_dashboard.sql`), dashboard queries | `src/Nightshift.Queue/` | the queue's database access | built (slice 6) |
 | Intake service (the allow-list and the workbench and base a shift gets), delivery-id table | `src/Nightshift.Queue/Intake/`, `WebhookDeliveries.cs` | queue connection | built (slice 5) |
 | Poller (fallback intake) | `src/Nightshift.Dispatcher/Intake/` | GitHub **read** token (the Dispatcher's) | built (slice 5), never run against real GitHub |
-| CLI: `nightshift run-local`, `nightshift enqueue` (and a `doctor` stub) | `src/Nightshift.Cli/` | queue connection | built (slices 1, 3 and 5) |
-| Agent host: prompt, adapter, rehearsal, guard hook | `agent-host/` | model credential | built (slice 1); host mode and sandbox mode (slice 4) |
+| CLI: `nightshift run-local`, `nightshift enqueue`, `nightshift eval` (and a `doctor` stub) | `src/Nightshift.Cli/` | queue connection | built (slices 1, 3, 5 and 7) |
+| Eval case parser | `src/Nightshift.Core/Evals/` | nothing | built (slice 7) |
+| Eval runner: case repo builder, agent phase, judge phase, report | `src/Nightshift.Cli/Evals/` | the model credential for `--agent claude --mode sandbox`, read from the environment | built (slice 7), run with the fake agent only |
+| Eval judge (`node main.js judge`) and the `eval` workbench (`network: none`) | `agent-host/src/judge.ts`, `nightshift.yml` | nothing | built (slice 7) |
+| Eval cases | `evals/cases/`, [evals/README.md](../evals/README.md) | the held-out tests | one case (slice 7) |
+| Agent host: prompt, adapter, rehearsal, guard hook, judge | `agent-host/` | model credential | built (slice 1); host mode and sandbox mode (slice 4); judge (slice 7) |
 | Dashboard (Angular), its Playwright test | `dashboard/`, `dashboard/e2e/` | the token, in `sessionStorage`, while a tab is open | built (slice 6) |
 | E2E host (the real Api on a throwaway Postgres, for the Playwright test) | `tests/Nightshift.E2eHost/` | generated values only | built (slice 6) |
 | Workbench image | `images/workbench/` | | built locally by `build.sh` (slice 4), not published |
@@ -372,9 +377,9 @@ an attempt.
 5. Build `input.json` from the same issue read that passed readiness, and run the sandbox with only
    that workbench's credentials.
 6. Pull the output back as a tar: `OutputArchiveReader` keeps only regular files named
-   `result.json` (256 KiB), `shift.bundle` (50 MiB), `transcript.jsonl` (50 MiB, cut and flagged)
-   and `changes.patch` (10 MiB). A link, device, FIFO, path traversal or duplicate refuses the whole
-   archive.
+   `result.json` (256 KiB), `shift.bundle` (50 MiB), `transcript.jsonl` (50 MiB, cut and flagged),
+   `changes.patch` (10 MiB) and, written only by the eval judge, `judge.json` (1 MiB). A link, device,
+   FIFO, path traversal or duplicate refuses the whole archive.
 7. Parse `result.json` strictly. Its shift id and base SHA must equal the recorded ones, or the shift
    fails and the Gatekeeper is never called.
 8. `changes`: mark `gating` and call the Gatekeeper; succeed with the PR URL or fail with its
@@ -815,7 +820,8 @@ name joins the run already in progress (a keyed map of lazy runs, not a global l
 container with the right labels is adopted, a leftover one in a dead state is removed and recreated.
 The steps:
 
-1. Ensure the network `nightshift-wb-<workbench>` (`Internal` is the profile's `internal`) and two
+1. Ensure the network `nightshift-wb-<workbench>` (`Internal` is the profile's `internal`; a profile
+   with `network: none`, the eval judge, joins no network and none is made) and two
    labelled volumes, `nightshift-in-<shift>-a<attempt>` and `nightshift-out-...`.
 2. Upload `input.json` and the Dispatcher's bare clone into the input volume, as a tar through
    Docker's archive API. Nothing is ever bind-mounted. Only regular files and directories go in; a
@@ -888,9 +894,10 @@ reached. Results on Docker Desktop 29.8.2:
   - `claude`: the model credential is in the agent's environment. The CLI reads it from there.
   - `claude`: a default route exists, because `internal: false`. The agent needs the model API and
     package registries, so a compromised agent can send the credential out (ADR 0003). The smoke
-    workbench (`internal: true`) has no route.
-  - both: `/workspace` is `exec` (above).
-  - both: `/out` is `exec`. A named volume cannot take `noexec`; it holds only result files, and
+    workbench (`internal: true`) has no route, and neither has `eval` (`network: none`, which has no
+    network at all).
+  - all: `/workspace` is `exec` (above).
+  - all: `/out` is `exec`. A named volume cannot take `noexec`; it holds only result files, and
     `/workspace` already runs programs, so this adds nothing.
 
 ## The deploy stack (slice 4)
@@ -1015,6 +1022,154 @@ list of allowed and refused calls.
   compromised release at the moment the pin was made. `Gatekeeper:MinGitleaksVersion` defaults to the
   same `8.30.1`, and `ImageFileTests` fails if the Dockerfile and the option drift apart.
 
+## Evals (slice 7)
+
+Built and tested locally, with a fake agent. No real `claude` has been run through it. Decisions and
+trade-offs are in [ADR 0006](adr/0006-evals-held-out-after-the-agent-and-a-networkless-judge.md).
+
+**What an eval is.** An eval answers one question: *given an issue on a repo at a fixed commit, does
+the agent's bundle make hidden tests pass without breaking the repo's own checks?* It exists so a
+change to the prompt, the model, the CLI version or the guard can be compared on the same work, and
+so the [inner-loop judges](roadmap/inner-loop-judges.md) idea has something to be tuned against.
+
+**A case** is a directory, `evals/cases/<id>/` (the format is in [evals/README.md](../evals/README.md)):
+
+| File | Holds |
+|---|---|
+| `case.yml` | `version: 1`, `id`, `title`, `issue`, `repo`, `held_out`, `held_out_command`, `timeout`, and an optional `max_commits`. Parsed strictly by `EvalCase` (`Nightshift.Core/Evals`): an unknown key, a bad duration, an `id` that is not kebab-case or not the directory's name, a missing file, a repo without a valid `.nightshift.yml`, a `.git` inside the repo, or `repo` and `held_out` nested in each other are all reported at once |
+| `issue.md` | The issue, in the `# Title` then body form `run-local` reads |
+| `repo/` | The repo's files at the base commit, as plain files. The runner builds the git history |
+| `held_out/` | The hidden tests. Copied into the repo at the same relative paths, by the judge only |
+| `reference.patch` | A solution (a plain `git diff`). Needed by `eval check` and `--agent fake`; the parser does not require it |
+
+**The base commit is built, not stored**, the same way on every machine: the files of `repo/` are
+copied byte for byte, `git init` runs with an empty template and the developer's own git config,
+attributes and hooks switched off (`GIT_CONFIG_GLOBAL` and `XDG_CONFIG_HOME` point at empty
+places), `core.autocrlf` and `core.fileMode` are off, and the exec bit is set only on files that
+start with `#!` (a Windows checkout cannot say). One commit by `Nightshift Eval
+<eval@nightshift.invalid>`, dated 2026-01-01T00:00:00Z, so the same case gives the same base sha
+everywhere. A test pins a sha for a synthetic case.
+
+**Two phases.**
+
+```mermaid
+flowchart LR
+  case["case: repo/, issue.md"] --> build["build base commit"]
+  build --> agent["agent phase: run-local (host)\nor DockerSandbox, claude profile"]
+  agent -->|"only shift.bundle matters"| judge
+  held["held_out/ and the commands"] --> judge["judge phase: DockerSandbox,\neval profile, network none"]
+  build -->|"bare clone of the base"| judge
+  judge -->|"judge.json"| score["score and report"]
+```
+
+1. **The agent phase** is a normal shift on the case's repo and issue: `nightshift run-local` for
+   `--mode host`, or `DockerSandbox` with the `claude` workbench for `--mode sandbox`. It sees the
+   issue and the repo, nothing else. `--agent fake` replaces the CLI with the `fake-claude` fixture
+   applying `reference.patch` (it spends nothing and proves the wiring); in sandbox mode the fixture
+   and the patch go in as extra input files, so the unmodified workbench image is what runs.
+2. **The judge phase** runs in a second workbench, the `eval` profile (`agent: none`, `command:
+   ["judge"]`, `network: none`). The judge is `node main.js judge`, a subcommand of the agent host
+   already in the image. It gets the bare clone of the base, the agent's `shift.bundle` (if any), the
+   held-out files and a `judge-input.json`, all as read-only input, and writes one file, `judge.json`.
+
+**Why held-out tests are added only after the agent finishes.** The agent's workbench, prompt,
+environment, repo and input volume never hold a held-out byte: the runner passes them to the judge's
+request and to no other. A test appends a sentinel string to a held-out file, runs a whole eval and
+asserts the sentinel is in the judge's request and nowhere the agent could see (its `input.json`,
+environment, extra files, the repo it cloned, its prompt as echoed into the transcript, its bundle),
+and that the judge's run started after the agent's had ended. Giving the tests to the agent, even
+unlabelled, would let it fit the tests; copying them into the checkout the check ran on would let a
+test file change what the check does.
+
+**The judge.**
+
+- **No network at all.** The code under test is the agent's, and the tests it runs can do anything,
+  so the judge must not be able to send anything anywhere. `internal: true` is not enough (the
+  container would still reach other containers on its network). A workbench key `network: none` gives
+  the container Docker's `none` mode: a loopback interface and nothing else, no network object, no
+  DNS. `HardeningPolicy` accepts `NetworkMode == "none"` (with no endpoint) next to
+  `nightshift-wb-<workbench>`, still refuses `host`, `bridge` and `container:<id>`, and the parser
+  refuses `network: none` with `claude-code` (it needs the model API) or with `internal: false`. A
+  test runs a held-out command that tries to connect to a server on another Docker network and
+  checks it fails, with a control that the same probe reaches that server from the server's own
+  network. The judge cannot install anything, so a case has to need no install step; `commands.setup`
+  is not run.
+- **It reads nothing from the agent except the bundle.** The commands come from the case and the repo
+  contract **at the base commit**, never from the agent's checkout. `result.json` is recorded and
+  never trusted.
+- **The bundle is verified before any of its code runs.** `git bundle verify`, exactly one ref
+  `refs/heads/nightshift/<id>`, a fetch with `fsck` on, a head that descends from the base and at
+  least one commit. The changed files are listed from git objects first. A refused bundle means no
+  tests run, and the report says why.
+- **Two fresh checkouts.** The repo's own check (`commands.check` from the base contract) runs on
+  the agent's exact head **before** the held-out files exist; the held-out files are copied into a
+  second, independent checkout and the held-out command runs there. What the check does to its tree
+  cannot reach the held-out run, and a held-out file the agent also wrote is overwritten, with the
+  path recorded.
+- **The held-out copy does not follow links.** If the agent left a link or a file where a held-out
+  path or one of its directories goes, it is removed first, and nothing is written through a link.
+- **The report cannot be raced.** Output is the tail of stdout and stderr together, capped
+  (64 KiB per command) and scrubbed. When the judge is the container's first process it kills every
+  other process before it empties `/out` and writes `judge.json`, so a process the agent's code left
+  running cannot write it. `judge.json` (at most 1 MiB) is the one new name in the sandbox's output
+  allow-list, and the runner parses it as strictly as `result.json`: an unknown member, the wrong
+  case or base, a size over a bound all make it unusable.
+
+**What happens to an agent that tampers.** The bundle is judged as it is. Held-out paths it wrote are
+overwritten by the real files, so editing a hidden test to pass changes nothing (a test undoes the fix
+as well as replacing the spec, and checks the run is not solved). The contract is read from the base,
+so an edit to `.nightshift.yml` has no effect (a test makes the agent's check `exit 1` and the run is
+still solved). The repo's git hook is not run by the judge at all. All three are recorded:
+`changed_files`, `touched_held_out` and `touched_contract`. The Gatekeeper's protected-path list is not
+applied; blocking such a change is the Gatekeeper's job on a real PR, and an eval measures what the
+agent did, not what would have been merged.
+
+**The score** (`report.json`, and `report.md` for people):
+
+| Field | Meaning |
+|---|---|
+| `solved` | The held-out command passed **and** the repo's check passed **and** the bundle verified **and** the commit count is within the limit (the smaller of the case's `max_commits` and the contract's) |
+| `held_out_passed`, `check_passed` | Exit 0 from the judge's command, not killed, not timed out |
+| `commits`, `max_commits`, `within_max_commits`, `bundle_verified` | From the verified bundle (0 commits if it was refused) |
+| `changed_files`, `touched_held_out`, `touched_contract` | From the bundle's diff against the base |
+| `agent` | Status, reason (the agent's own words, shortened), claimed commits, `rate_limited` and when it resets, whether a bundle came back, whether the phase timed out, duration |
+| `judge_status`, `judge_problem`, `judge_duration_ms` | `complete`; or `error`, `invalid` (did not parse), `missing`, `timed_out`: the run is then not solved |
+| `versions` | CLI version (read from the Dockerfile in sandbox mode, `fake` for the fake agent, unknown in host mode), the image reference, and the prompt hash (SHA-256 of the first prompt, from the agent host's own code with the shift id fixed, so a prompt change shows up) |
+
+Results go to `evals/results/<case>/<yyyyMMdd-HHmmss>/` (gitignored): `report.json`, `report.md`,
+`transcript.jsonl`, the judge's own `judge.json`, and also `agent-result.json` (the claims) and
+`shift.bundle`. **Exit codes:** `eval run` is 0 when the run completed, solved or not, and 2 when the
+eval itself could not run (Docker down, the image missing, a bad case, the output directory not empty).
+A score is never a reason for a non-zero exit, so a script can tell a failed agent from a broken harness.
+
+**Commands.**
+
+| Command | Does |
+|---|---|
+| `nightshift eval list` | The cases and whether each parses |
+| `nightshift eval check <id>` or `--all` | No agent. Proves the case parses, that the repo's own check passes at the base, that the base **fails** the held-out tests (not by a missing command), and that the reference solution **passes** them and the check within the commit limit, each judged in the network-less workbench. Exit 0 valid, 1 not valid, 2 could not run |
+| `nightshift eval run <id> [--mode host\|sandbox] [--agent fake\|claude] [--out <dir>] [--image <ref>]` | The two phases and the report. The defaults are the ones of `run-local` (host mode, the real CLI) |
+
+The judge always needs Docker. Until `nightshift.yml` holds a real digest, pass `--image` (`bash
+images/workbench/build.sh` prints one); the `eval-check` and `eval-run` tasks do that for you.
+
+**How to add a case.** Make `evals/cases/<id>/` with the five files above. Write the repo small and
+dependency-free (the judge has no network). Make the held-out tests fail at the base and pass with your
+reference patch, then run `npx task eval-check`; it tells you what is wrong. Write the issue the way a
+maintainer would, without hinting at the tests. The one case today, `slugify-edges`, is a small
+string-handling issue in plain Node with 8 hidden tests, 7 of which fail at the base.
+
+**How to run with the real Claude.** From a plain terminal, not one inside Claude Code (that
+environment sets `ANTHROPIC_BASE_URL`, which the agent host's credential check refuses):
+
+```
+npx task eval-run -- slugify-edges --agent claude --mode host
+CLAUDE_CODE_OAUTH_TOKEN=... npx task eval-run -- slugify-edges --agent claude --mode sandbox
+```
+
+Host mode runs the agent as you, on your own login, and is not a sandbox. Sandbox mode needs a token
+from `claude setup-token`. Either spends model credit; `--agent fake` does not.
+
 ## Host mode and sandbox mode
 
 [ADR 0005](adr/0005-host-mode-and-sandbox-mode.md). **Host mode** runs the agent as you, on your
@@ -1029,7 +1184,7 @@ as in host mode. It refuses `host-login`. The first real GitHub run is still ahe
 
 ## What is not built
 
-Everything except slices 1 to 6 (see [What runs today](#what-runs-today-host-mode-slice-1) and [the Gatekeeper](#the-gatekeepers-checks)). The rows
+Everything except slices 1 to 7 (see [What runs today](#what-runs-today-host-mode-slice-1) and [the Gatekeeper](#the-gatekeepers-checks)). The rows
 are in build order; the slices are in the [v0 plan](superpowers/plans/2026-12-04-nightshift-v0.md).
 
 | Not built | Owner |
@@ -1039,11 +1194,25 @@ are in build order; the slices are in the [v0 plan](superpowers/plans/2026-12-04
 | Limiting the Gatekeeper's egress to GitHub (its network still has a route to anywhere) | Roadmap |
 | Guard hook installed as managed settings in the workbench image (slice 1 passes it with `--settings`) | Slices 1b and 4 |
 | Dashboard: authentication beyond one shared token (users, roles, token rotation without a restart), TLS (it is loopback only), editing config or retrying a shift from the page | Roadmap, not scheduled |
-| Evals with held-out tests | Slice 7 |
+| More eval cases, a way to compare runs, repeated runs of one case to measure noise, cases that need a package install (the judge has no network) | Roadmap, not scheduled |
 | Egress proxy, other agent adapters, Kubernetes, judges | [Roadmap](roadmap/README.md), not scheduled |
 
 ## Not verified
 
+- Slice 7: the whole eval ran on one machine (Docker Desktop on Windows 11) with the **fake** agent; the
+  real `claude` has never been run through `eval run`, in host or sandbox mode, so the score of a real
+  agent on `slugify-edges` is unknown, and so is whether the case is too easy or too hard for it (the
+  reference patch is one solution, and a model might find others the tests reject). There is one case,
+  so nothing says the harness generalises. The network-less judge was checked by a probe that tries to
+  connect to a server on another Docker network, not by an adversary running code written to escape;
+  Linux and macOS hosts, rootful Docker Engine and gVisor were not run. Host mode with the fake agent was
+  run on Windows only. The sha of a case's base commit is pinned for a synthetic case and was only
+  computed on this machine; a different git version that writes a tree differently would change it. A
+  usage limit in the real CLI during the agent phase is recorded as `rate_limited` but was never
+  seen. The judge's `kill(-1)` of leftover processes only
+  applies when it is the container's first process; its unit tests switch it off, and no test leaves
+  a straggler process running to show the kill stops it from writing the report (the report is also written
+  with an exclusive create after `/out` is emptied).
 - Slice 6: the dashboard was driven by Playwright in Chromium only, on Windows, against the real Api and
   Postgres with a fake queue-side driver; no other browser, no screen reader (the pages use landmarks, labels,
   focus management and a skip link, but were not tested with assistive technology), no real Dispatcher
@@ -1143,6 +1312,7 @@ the one real end-to-end check ([README](../README.md#try-it-host-mode)).
 | [0003](adr/0003-trust-boundaries-and-separate-gatekeeper.md) | Trust boundaries, and the Gatekeeper as a separate service |
 | [0004](adr/0004-pluggable-agent-adapters-and-credential-references.md) | Pluggable agent adapters and deploy-time credential references |
 | [0005](adr/0005-host-mode-and-sandbox-mode.md) | Host mode and sandbox mode |
+| [0006](adr/0006-evals-held-out-after-the-agent-and-a-networkless-judge.md) | Evals: held-out tests added after the agent finishes, a judge with no network |
 
 Research is in [docs/research/](research/README.md), starting with the
 [trust boundaries review](research/trust-boundaries-review.md).

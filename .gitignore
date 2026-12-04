@@ -490,3 +490,6 @@ docs/scratch/
 *.local.yml
 .claude/settings.local.json
 .claude/worktrees/
+
+# Eval results (evals/results/<case>/<time>/: report, transcript, judge output)
+evals/results/

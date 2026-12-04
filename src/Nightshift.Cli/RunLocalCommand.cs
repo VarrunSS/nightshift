@@ -17,11 +17,20 @@ public static partial class RunLocalCommand
 
     private const long MaxIssueFileBytes = 512 * 1024;
 
+    /// <param name="options">What to run.</param>
+    /// <param name="stdout">Where the summary and the agent host's output go.</param>
+    /// <param name="stderr">Where progress and errors go.</param>
+    /// <param name="cancellationToken">Stops the shift.</param>
+    /// <param name="hostEnv">
+    /// Changes to the agent host's environment on top of the parent's: a value sets a variable and null removes it. Used by
+    /// <c>eval run --agent fake</c> to point the adapter at the fake CLI and to drop the variables the credential check refuses.
+    /// </param>
     public static async Task<int> ExecuteAsync(
         RunLocalOptions options,
         TextWriter stdout,
         TextWriter stderr,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, string?>? hostEnv = null)
     {
         string? tempRoot = null;
         try
@@ -137,7 +146,7 @@ public static partial class RunLocalCommand
             var inputPath = Path.Combine(inDir, "input.json");
             await File.WriteAllTextAsync(inputPath, ShiftJson.Serialize(input), cancellationToken);
 
-            var hostExit = await RunAgentHostAsync(hostMain, root, inputPath, outDir, cloneDir, stdout, stderr, cancellationToken);
+            var hostExit = await RunAgentHostAsync(hostMain, root, inputPath, outDir, cloneDir, stdout, stderr, hostEnv, cancellationToken);
             if (hostExit is null)
             {
                 return ExitCodes.Machinery;
@@ -286,6 +295,7 @@ public static partial class RunLocalCommand
         string cloneDir,
         TextWriter stdout,
         TextWriter stderr,
+        IReadOnlyDictionary<string, string?>? hostEnv,
         CancellationToken cancellationToken)
     {
         var info = new ProcessStartInfo("node")
@@ -304,6 +314,17 @@ public static partial class RunLocalCommand
         info.Environment["NIGHTSHIFT_OUTPUT"] = outDir;
         info.Environment["NIGHTSHIFT_WORKDIR"] = cloneDir;
         info.Environment["NIGHTSHIFT_MODE"] = "host";
+        foreach (var (name, value) in hostEnv ?? new Dictionary<string, string?>())
+        {
+            if (value is null)
+            {
+                info.Environment.Remove(name);
+            }
+            else
+            {
+                info.Environment[name] = value;
+            }
+        }
 
         using var process = new Process { StartInfo = info };
         var gate = new object();

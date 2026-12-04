@@ -413,6 +413,78 @@ public sealed class HardeningPolicyTests
     }
 
     [Fact]
+    public void AWorkbenchWithNoNetworkGetsDockersNoneModeAndNoEndpoint()
+    {
+        var profile = SandboxTestSupport.Profile(name: "eval") with { NoNetwork = true };
+        var request = SandboxTestSupport.Request(profile);
+        var names = WorkbenchNames.For(request.ShiftId, request.Attempt, profile.Name);
+
+        var create = WorkbenchContainer.Create(request, names);
+
+        Assert.Equal("none", create.HostConfig.NetworkMode);
+        Assert.Null(create.NetworkingConfig);
+        Assert.Empty(HardeningPolicy.Validate(create));
+        Assert.Equal("nightshift-wb-eval", names.Network);
+    }
+
+    [Fact]
+    public void NoneModeIsAcceptedOnlyWithNoEndpointAndEverythingElseStaysEnforced()
+    {
+        var profile = SandboxTestSupport.Profile(name: "eval") with { NoNetwork = true };
+        var request = SandboxTestSupport.Request(profile);
+        var names = WorkbenchNames.For(request.ShiftId, request.Attempt, profile.Name);
+
+        var endpoint = WorkbenchContainer.Create(request, names);
+        endpoint.NetworkingConfig = new NetworkingConfig { EndpointsConfig = new Dictionary<string, EndpointSettings> { ["bridge"] = new EndpointSettings() } };
+        Assert.Contains(HardeningPolicy.Validate(endpoint), v => v.Contains("takes no network endpoints", StringComparison.Ordinal));
+
+        var dns = WorkbenchContainer.Create(request, names);
+        dns.HostConfig.DNS = ["1.1.1.1"];
+        Assert.Contains(HardeningPolicy.Validate(dns), v => v.Contains("DNS overrides", StringComparison.Ordinal));
+
+        var hosts = WorkbenchContainer.Create(request, names);
+        hosts.HostConfig.ExtraHosts = ["x:1.2.3.4"];
+        Assert.Contains(HardeningPolicy.Validate(hosts), v => v.Contains("ExtraHosts", StringComparison.Ordinal));
+
+        var privileged = WorkbenchContainer.Create(request, names);
+        privileged.HostConfig.Privileged = true;
+        Assert.Contains(HardeningPolicy.Validate(privileged), v => v.Contains("Privileged", StringComparison.Ordinal));
+
+        var unlabelled = WorkbenchContainer.Create(request, names);
+        unlabelled.Labels.Remove(HardeningPolicy.WorkbenchLabel);
+        Assert.Contains(HardeningPolicy.Validate(unlabelled), v => v.Contains(HardeningPolicy.WorkbenchLabel, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("None")]
+    [InlineData("none ")]
+    [InlineData("host")]
+    [InlineData("bridge")]
+    [InlineData("container:abc")]
+    [InlineData("")]
+    public void OnlyTheExactNoneModeIsAcceptedBesidesTheWorkbenchNetwork(string mode)
+    {
+        var request = Good();
+        request.HostConfig.NetworkMode = mode;
+        request.NetworkingConfig = null;
+
+        Assert.Contains(HardeningPolicy.Validate(request), v => v.Contains("NetworkMode must be nightshift-wb-", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ANoNetworkWorkbenchNeedsNoNetworkObjectAndPassesTheStartupProbe()
+    {
+        var profile = SandboxTestSupport.Profile(name: "eval") with { NoNetwork = true };
+        var config = new PlatformConfig(
+            new LimitsConfig(1, 1, 1),
+            new PollerConfig("* * * * *", []),
+            new Dictionary<string, string>(),
+            new Dictionary<string, WorkbenchProfile> { ["eval"] = profile });
+
+        Assert.Empty(HardeningProbe.Check(config));
+    }
+
+    [Fact]
     public void EveryUsableWorkbenchInThePlatformConfigPassesTheStartupProbe()
     {
         var config = SandboxTestSupport.RealConfig();

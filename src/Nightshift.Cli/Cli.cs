@@ -1,6 +1,6 @@
 namespace Nightshift.Cli;
 
-/// <summary>Hand-written subcommand dispatch: <c>run-local</c> and a <c>doctor</c> stub.</summary>
+/// <summary>Hand-written subcommand dispatch: <c>run-local</c>, <c>enqueue</c>, <c>eval</c> and a <c>doctor</c> stub.</summary>
 public static class Cli
 {
     public const string Usage = """
@@ -9,9 +9,10 @@ public static class Cli
         commands:
           run-local   run one shift in host mode against a local git repo and an issue file
           enqueue     queue one shift in the Postgres queue for the Dispatcher
+          eval        run an eval case: list, check (no agent) or run (agent, then judge)
           doctor      (use `npx task doctor`)
 
-        run `nightshift run-local --help` or `nightshift enqueue --help` for the options.
+        run `nightshift run-local --help`, `nightshift enqueue --help` or `nightshift eval --help` for the options.
         """;
 
     public static async Task<int> RunAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken)
@@ -46,6 +47,8 @@ public static class Cli
                 return await RunLocalCommand.ExecuteAsync(parsed.Options, stdout, stderr, cancellationToken);
             case "enqueue":
                 return await EnqueueCommand.RunAsync(args[1..], stdout, stderr, Environment.GetEnvironmentVariable, cancellationToken);
+            case "eval":
+                return await Evals.EvalCommand.RunAsync(args[1..], stdout, stderr, cancellationToken);
             case "doctor":
                 await stdout.WriteLineAsync("use npx task doctor");
                 return ExitCodes.Success;

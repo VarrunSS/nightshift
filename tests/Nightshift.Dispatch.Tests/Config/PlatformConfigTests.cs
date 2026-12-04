@@ -94,6 +94,67 @@ public sealed class PlatformConfigTests
         Assert.Empty(config.Poller.Repos);
     }
 
+    private const string EvalProfile = $"""
+          eval:
+            agent: none
+            image: busybox:1.37.0@{Digest}
+            command: ["judge"]
+            network: none
+            memory: 1GiB
+            cpus: 1
+            pids: 256
+            workspace: 256MiB
+            timeout: 10m
+        """;
+
+    [Fact]
+    public void ANetworkNoneWorkbenchParsesAndImpliesInternal()
+    {
+        var config = PlatformConfig.Parse(Valid + "\n" + EvalProfile);
+
+        var eval = config.Workbenches["eval"];
+        Assert.True(eval.NoNetwork);
+        Assert.True(eval.Internal);
+        Assert.False(config.Workbenches["smoke"].NoNetwork);
+        Assert.False(config.Workbenches["claude"].NoNetwork);
+    }
+
+    [Fact]
+    public void ThePlatformsEvalWorkbenchHasNoNetworkAndRunsTheJudge()
+    {
+        var config = PlatformConfig.Load(FindUp("nightshift.yml"));
+
+        var eval = config.Workbenches["eval"];
+        Assert.True(eval.NoNetwork);
+        Assert.Equal(["judge"], eval.Command);
+        Assert.Equal(WorkbenchProfile.AgentNone, eval.Agent);
+        Assert.Empty(eval.Credentials);
+    }
+
+    [Fact]
+    public void NetworkMustBeNone()
+    {
+        var yaml = Valid + "\n" + EvalProfile.Replace("network: none", "network: host", StringComparison.Ordinal);
+
+        Assert.Contains(Problems(yaml), p => p.Contains("network must be none", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void NetworkNoneContradictsInternalFalse()
+    {
+        var yaml = Valid + "\n" + EvalProfile.Replace("network: none", "network: none\n    internal: false", StringComparison.Ordinal);
+
+        Assert.Contains(Problems(yaml), p => p.Contains("contradict", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void NetworkNoneIsRefusedForClaudeCode()
+    {
+        var yaml = Replace("internal: false", "network: none");
+
+        Assert.Contains(Problems(yaml), p => p.Contains("cannot be used with claude-code", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void AllProblemsAreReportedTogether()
     {

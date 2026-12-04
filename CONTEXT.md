@@ -14,7 +14,7 @@ The slices are in the [v0 plan](docs/superpowers/plans/2026-12-04-nightshift-v0.
 skeleton with its docs and tooling, is done. Slice 1, an agent host that runs Claude in host mode
 on a local clone (`nightshift run-local`), is built and is the first thing that does real work;
 the real-CLI check is still the owner's to run. Slice 5, intake (the repo allow-list, the webhook,
-the poller and the dashboard listener's guard), is built and tested against fakes. Slice 6, the dashboard (REST, the live stream and the Angular pages), is built too.
+the poller and the dashboard listener's guard), is built and tested against fakes. Slice 6, the dashboard (REST, the live stream and the Angular pages), is built too. Slice 7, evals, is built (against the fake agent only), which completes the v0 slices.
 
 ## Language
 
@@ -158,6 +158,27 @@ The `shift_changes` table that triggers fill on each shift change. Postgres `NOT
 **Poller**:
 The fallback intake, a cron-driven loop in the Dispatcher that queues open `nightshift:ready` issues
 of the allow-listed repos, to catch webhook deliveries that were missed.
+
+**Eval**:
+A test of the agent itself: an issue on a repo at a fixed commit, an agent run on it, and a score for what it
+produced, measured by tests the agent never saw. `nightshift eval run`. It runs in two phases, the agent's and the
+judge's. Not the same as a repo's own checks, which the rehearsal runs for a shift.
+_Avoid_: "benchmark" (one case is not one)
+
+**Case**:
+One eval's inputs, in `evals/cases/<id>/`: `case.yml`, the issue, the repo's files at the base commit, the held-out
+tests and a reference patch. The base commit is built from the files, the same way every time.
+
+**Held-out tests**:
+The hidden tests of a case. They are copied into a checkout by the judge after the agent has finished, so the agent's
+workbench, prompt and repo never hold them. If the agent writes one of their paths, the judge's copy replaces it.
+_Avoid_: "hidden tests" in code and config (the key is `held_out`)
+
+**Judge**:
+The workbench (`eval`, `network: none`, no agent, no credential) that verifies the agent's bundle, runs the repo's own check and
+then the held-out command, and writes `judge.json`. The score is computed from that file, never from what the agent
+claims. Not the same as the roadmap's [inner-loop judges](docs/roadmap/inner-loop-judges.md), which would check a shift's
+work while it runs.
 
 **Platform**:
 The long-lived part of an install: the queue and its database, the Api, the Dispatcher and the

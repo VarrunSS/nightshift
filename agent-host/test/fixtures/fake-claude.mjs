@@ -1,11 +1,16 @@
 // A stand-in for the `claude` CLI, driven by environment variables. It never talks to a network.
 //
-//   FAKE_MODE   edit | noop | error | iserror | ratelimit | fix-on-feedback | leak
+//   FAKE_MODE   edit | noop | error | iserror | ratelimit | fix-on-feedback | leak | apply-patch
+//   FAKE_PATCH  apply-patch: the patch to apply (git apply --index) and commit, as an agent that solved the issue would
+//   FAKE_WRITES apply-patch: a JSON object of {path: content} written and committed with the patch (an agent that tampers)
+//   FAKE_EXTRA_COMMITS  apply-patch: that many extra empty commits after the first (an agent that over-commits)
+//   FAKE_ECHO_PROMPT    1: the prompt (stdin) is echoed into the transcript, so a test can look for text that must not be there
 //   FAKE_RECORD path of a file that gets one JSON line per invocation (argv, stdin, env names, ...)
 //   FAKE_PRINT_ENV  name of an environment variable whose value is echoed into the output
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 const argv = process.argv.slice(2);
 const stdin = readFileSync(0, "utf8");
@@ -41,6 +46,9 @@ const commitFile = (name, content, message) => {
 };
 
 emit({ type: "system", subtype: "init", session_id: "fake-session", cwd: process.cwd() });
+if (process.env.FAKE_ECHO_PROMPT === "1") {
+  emit({ type: "assistant", message: { content: [{ type: "text", text: `prompt says ${stdin}` }] } });
+}
 if (process.env.FAKE_PRINT_ENV) {
   emit({ type: "assistant", message: { content: [{ type: "text", text: `env says ${process.env[process.env.FAKE_PRINT_ENV]}` }] } });
 }
@@ -54,6 +62,20 @@ switch (mode) {
 `, "Add agent change");
     result("Edited agent-change.txt");
     break;
+  case "apply-patch": {
+    git("apply", "--index", "--whitespace=nowarn", process.env.FAKE_PATCH ?? "");
+    for (const [path, content] of Object.entries(JSON.parse(process.env.FAKE_WRITES ?? "{}"))) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+      git("add", path);
+    }
+    git("commit", "-q", "-m", "Apply the reference solution");
+    for (let i = 0; i < Number(process.env.FAKE_EXTRA_COMMITS ?? 0); i++) {
+      git("commit", "-q", "--allow-empty", "-m", `Extra commit ${i + 1}`);
+    }
+    result("Applied the reference patch");
+    break;
+  }
   case "leak":
     writeFileSync("uncommitted.txt", "left in the working tree\n");
     result("Left a file uncommitted");

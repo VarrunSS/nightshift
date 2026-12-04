@@ -1,0 +1,77 @@
+diff --git a/README.md b/README.md
+index 776eb34..7cccf8c 100644
+--- a/README.md
++++ b/README.md
+@@ -5,7 +5,8 @@ Turns titles into URL slugs for the blog.
+ ```js
+ import { slugify } from "./src/slugify.js";
+ 
+-slugify("Hello, World!"); // "hello-world-"
++slugify("Hello, World!"); // "hello-world"
++slugify("Crème Brûlée", { maxLength: 8 }); // "creme"
+ ```
+ 
+ Run the tests with `npm test`. There is nothing to install: slugkit uses only what Node ships with.
+diff --git a/src/slugify.js b/src/slugify.js
+index f1ba79c..6015712 100644
+--- a/src/slugify.js
++++ b/src/slugify.js
+@@ -1,4 +1,23 @@
+-// Turns a title into a URL slug.
+-export function slugify(text) {
+-  return text.toLowerCase().trim().replace(/[^a-z0-9]+/g, "-");
++// Turns a title into a URL slug: lower-case ASCII letters and digits joined by single hyphens.
++// Accented Latin letters are folded to their plain letter. A slug never starts or ends with a
++// hyphen, and is empty when the title has no letters or digits.
++//
++// `maxLength` (optional) caps the length. The slug is cut at a word boundary when it can be, and a
++// first word that is longer than the cap is cut at the cap.
++export function slugify(text, { maxLength } = {}) {
++  if (maxLength !== undefined && (!Number.isInteger(maxLength) || maxLength < 1)) {
++    throw new RangeError("maxLength must be a positive whole number");
++  }
++  const slug = text
++    .normalize("NFD")
++    .replace(/\p{M}+/gu, "")
++    .toLowerCase()
++    .replace(/[^a-z0-9]+/g, "-")
++    .replace(/^-+|-+$/g, "");
++  if (maxLength === undefined || slug.length <= maxLength) return slug;
++  // Look one character past the limit: a hyphen there means the cut falls between two words.
++  const window = slug.slice(0, maxLength + 1);
++  const boundary = window.lastIndexOf("-");
++  const cut = boundary > 0 ? window.slice(0, boundary) : slug.slice(0, maxLength);
++  return cut.replace(/-+$/, "");
+ }
+diff --git a/test/slugify.test.js b/test/slugify.test.js
+index 3841516..6ab8708 100644
+--- a/test/slugify.test.js
++++ b/test/slugify.test.js
+@@ -13,3 +13,27 @@ test("collapses runs of punctuation and spaces into one hyphen", () => {
+ test("keeps digits", () => {
+   assert.equal(slugify("Top 10 Tips"), "top-10-tips");
+ });
++
++test("never starts or ends with a hyphen", () => {
++  assert.equal(slugify("Hello, World!"), "hello-world");
++});
++
++test("folds accented letters", () => {
++  assert.equal(slugify("Crème Brûlée"), "creme-brulee");
++});
++
++test("maxLength cuts at a word boundary", () => {
++  assert.equal(slugify("the quick brown fox", { maxLength: 12 }), "the-quick");
++});
++
++test("maxLength cuts a long first word", () => {
++  assert.equal(slugify("extraordinary", { maxLength: 5 }), "extra");
++});
++
++test("maxLength must be a positive whole number", () => {
++  assert.throws(() => slugify("hello", { maxLength: 0 }), RangeError);
++});
++
++test("a title with no letters or digits gives an empty slug", () => {
++  assert.equal(slugify("!!!"), "");
++});

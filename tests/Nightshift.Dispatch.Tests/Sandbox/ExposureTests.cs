@@ -19,6 +19,11 @@ public static class KnownGaps
             ["exec-mount:/workspace"] = "/workspace is exec on purpose: the repo's setup and its git hooks run there, and a noexec workspace would stop the rehearsal's pre-push hook",
             ["exec-mount:/out"] = "/out is a named volume and Docker cannot add noexec to a volume mount; the agent host writes only result files there, and /workspace is already exec, so it adds nothing an agent could not already do",
         },
+        ["eval"] = new(StringComparer.Ordinal)
+        {
+            ["exec-mount:/workspace"] = "/workspace is exec on purpose: the judge runs the repo's own check and the held-out tests there",
+            ["exec-mount:/out"] = "/out is a named volume and Docker cannot add noexec to a volume mount; the judge writes only judge.json there, and /workspace is already exec, so it adds nothing the code under test could not already do",
+        },
         ["smoke"] = new(StringComparer.Ordinal)
         {
             ["exec-mount:/workspace"] = "/workspace is exec on purpose: the repo's setup and its git hooks run there",

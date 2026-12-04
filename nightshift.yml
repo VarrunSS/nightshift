@@ -68,6 +68,10 @@ credentials:
 # A workbench is the fixed shape a shift runs in. It comes from this file only. The Docker
 # backend refuses to start a workbench that breaks the hardening floor in ADR 0003: non-root user,
 # no capabilities, read-only root, limits set, image pinned by digest.
+# Network: by default a workbench gets its own network `nightshift-wb-<name>` (`internal` says whether it has
+# a route out). `network: none` (the only value) gives it no network at all, only its own loopback; it is for a
+# workbench that runs untrusted code and needs nothing from outside, like the eval judge (ADR 0006), and it is
+# refused for claude-code, which has to reach the model API.
 workbenches:
   claude:
     # Which agent adapter drives the agent CLI inside (ADR 0004): claude-code, or none.
@@ -109,3 +113,24 @@ workbenches:
     timeout: 1m
     # No agent means no need for the network.
     internal: true
+
+  # The eval judge (slice 7, ADR 0006): runs the held-out tests and the repo's own check against an
+  # agent's bundle, in a workbench that can open no connection at all. `network: none` gives the
+  # container only its own loopback (no network object, no DNS, no route), which is stronger than
+  # `internal: true` (that still lets it reach other containers on its network). The tests it runs
+  # come from a case the platform owner wrote, but the code under test is the agent's, so the
+  # judge must not be able to send anything anywhere. No agent runs here, so there is no
+  # credential. It runs `node main.js judge`; a case therefore has to need no install step.
+  eval:
+    agent: none
+    # Placeholder like `claude`: the same workbench image. `nightshift eval run` takes --image, or
+    # the pinned digest goes here once the image is published.
+    image: nightshift-workbench@sha256:<pin after slice 4>
+    command: ["judge"]
+    network: none
+    memory: 1GiB
+    cpus: 1
+    pids: 256
+    workspace: 256MiB
+    # Bounds the whole judge: two checkouts and two test commands (each also has its own timeout).
+    timeout: 10m

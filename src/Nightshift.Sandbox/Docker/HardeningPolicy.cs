@@ -19,6 +19,13 @@ public static partial class HardeningPolicy
     public const string ObjectPrefix = "nightshift-";
     public const string NetworkPrefix = "nightshift-wb-";
 
+    /// <summary>
+    /// Docker's own "no network" mode: the container gets a loopback interface and nothing else. Accepted in place of the workbench's
+    /// network, for a profile with <c>network: none</c> (the eval judge). It is the one value besides <c>nightshift-wb-&lt;workbench&gt;</c>:
+    /// it can only take away reach, never add any, and it comes with no endpoint settings.
+    /// </summary>
+    public const string NoNetworkMode = "none";
+
     public const string InputMount = "/etc/nightshift";
     public const string OutputMount = "/out";
     public const string TmpMount = "/tmp";
@@ -623,13 +630,21 @@ public static partial class HardeningPolicy
     {
         var workbench = request.Labels is not null && request.Labels.TryGetValue(WorkbenchLabel, out var w) ? w : null;
         var expected = workbench is null ? null : NetworkPrefix + workbench;
-        if (expected is null || host.NetworkMode != expected)
+        var none = host.NetworkMode == NoNetworkMode;
+        if (!none && (expected is null || host.NetworkMode != expected))
         {
-            problems.Add($"NetworkMode must be {NetworkPrefix}<workbench> (the label {WorkbenchLabel} names it), not {Show(host.NetworkMode)}");
+            problems.Add($"NetworkMode must be {NetworkPrefix}<workbench> (the label {WorkbenchLabel} names it) or {NoNetworkMode}, not {Show(host.NetworkMode)}");
         }
 
         var endpoints = request.NetworkingConfig?.EndpointsConfig;
-        if (endpoints is { Count: > 0 } && (endpoints.Count != 1 || !endpoints.ContainsKey(host.NetworkMode ?? string.Empty)))
+        if (none)
+        {
+            if (endpoints is { Count: > 0 })
+            {
+                problems.Add($"NetworkMode {NoNetworkMode} takes no network endpoints");
+            }
+        }
+        else if (endpoints is { Count: > 0 } && (endpoints.Count != 1 || !endpoints.ContainsKey(host.NetworkMode ?? string.Empty)))
         {
             problems.Add("exactly one network is allowed");
         }

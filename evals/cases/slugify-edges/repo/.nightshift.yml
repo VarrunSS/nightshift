@@ -1,0 +1,5 @@
+version: 1
+commands:
+  setup: git config core.hooksPath hooks
+  check: node --test
+max_commits: 5

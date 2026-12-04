@@ -26,6 +26,11 @@ public sealed record SandboxCheckout(string BareRepoPath, string BaseSha);
 /// <param name="Checkout">The bare repo and the base commit.</param>
 /// <param name="Env">The credentials of this workbench only, as environment variables. Never logged.</param>
 /// <param name="Timeout">How long the run may take before it is killed.</param>
+/// <param name="ExtraInputFiles">
+/// More regular files for the input volume, by path relative to it (<c>held_out/spec/a.js</c>), for a workbench that needs more than a repo
+/// (the eval judge gets the agent's bundle and the held-out tests this way). Never set for a shift. Paths are checked when the
+/// archive is built: no <c>..</c>, no absolute path, nothing named <c>input.json</c> or under <c>repo.git</c>.
+/// </param>
 public sealed record SandboxRequest(
     string ShiftId,
     int Attempt,
@@ -33,7 +38,8 @@ public sealed record SandboxRequest(
     ReadOnlyMemory<byte> InputJson,
     SandboxCheckout Checkout,
     IReadOnlyDictionary<string, string> Env,
-    TimeSpan Timeout)
+    TimeSpan Timeout,
+    IReadOnlyDictionary<string, byte[]>? ExtraInputFiles = null)
 {
     public override string ToString() => $"SandboxRequest(ShiftId: {ShiftId}, Attempt: {Attempt}, Workbench: {Workbench.Name})";
 }
@@ -64,10 +70,14 @@ public static class SandboxFiles
     public const string TranscriptJsonl = "transcript.jsonl";
     public const string ChangesPatch = "changes.patch";
 
+    /// <summary>The eval judge's report (slice 7). Any workbench may write it; only the eval runner reads it.</summary>
+    public const string JudgeJson = "judge.json";
+
     public const long ResultJsonMax = 256 * 1024;
     public const long ShiftBundleMax = 50L * 1024 * 1024;
     public const long TranscriptMax = 50L * 1024 * 1024;
     public const long ChangesPatchMax = 10L * 1024 * 1024;
+    public const long JudgeJsonMax = 1024 * 1024;
 
     public static IReadOnlyDictionary<string, long> Limits { get; } = new Dictionary<string, long>(StringComparer.Ordinal)
     {
@@ -75,6 +85,7 @@ public static class SandboxFiles
         [ShiftBundle] = ShiftBundleMax,
         [TranscriptJsonl] = TranscriptMax,
         [ChangesPatch] = ChangesPatchMax,
+        [JudgeJson] = JudgeJsonMax,
     };
 }
 

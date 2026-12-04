@@ -2,6 +2,7 @@
 // third-party data, so any closing tag for a fence inside it (or inside check output, which can
 // quote file contents) is rewritten before it is placed in the prompt, so the text cannot close the
 // fence and pose as instructions.
+import { createHash } from "node:crypto";
 import type { ShiftInput } from "./input.js";
 
 /** Whitespace, separators and invisible format characters, in any amount. */
@@ -71,6 +72,14 @@ export function buildPrompt(input: ShiftInput): string {
     "</issue-body>",
     "",
   ].join("\n");
+}
+
+/**
+ * SHA-256 (hex) of the first prompt for `input`, with the shift id replaced by a fixed word because the id is the only part
+ * that differs between two runs of one case. Evals record it, so a change to the prompt shows up in a report.
+ */
+export function promptSha256(input: ShiftInput): string {
+  return createHash("sha256").update(buildPrompt({ ...input, shift_id: "shift" })).digest("hex");
 }
 
 /** Only the tail of the output is useful: linters and test runners print their verdict last. */

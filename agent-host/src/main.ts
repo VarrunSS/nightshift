@@ -16,7 +16,8 @@ import type { AgentAdapter, AgentOutcome } from "./adapters/adapter.js";
 import { CredentialError, assertCredentials, policyNames } from "./credentials.js";
 import { git, gitOut } from "./git.js";
 import { InputError, parseInput, type ShiftInput } from "./input.js";
-import { buildFeedbackPrompt, buildPrompt } from "./prompt.js";
+import { judgeMain } from "./judge.js";
+import { buildFeedbackPrompt, buildPrompt, promptSha256 } from "./prompt.js";
 import { REHEARSAL_TIMEOUT_MS, rehearsalEnv, rehearsePush } from "./rehearsal.js";
 import { collectSecrets, makeScrubber, type Env } from "./scrub.js";
 import { runShellCommand } from "./shell.js";
@@ -425,8 +426,31 @@ function isMainModule(): boolean {
   }
 }
 
+/**
+ * Subcommands of the same entry point (the workbench image has one entrypoint): `judge` runs the eval judge (slice 7) and
+ * `prompt-hash <input.json>` prints the SHA-256 of the first prompt that input would produce. Anything else runs a shift.
+ */
+async function entry(argv: readonly string[]): Promise<number> {
+  const [, , sub, arg] = argv;
+  if (sub === "judge") return judgeMain();
+  if (sub === "prompt-hash") {
+    if (arg === undefined) {
+      process.stderr.write("usage: main.js prompt-hash <input.json>\n");
+      return 2;
+    }
+    try {
+      process.stdout.write(`${promptSha256(parseInput(readFileSync(resolvePath(arg), "utf8")))}\n`);
+      return 0;
+    } catch (e) {
+      process.stderr.write(`[agent-host] prompt-hash: ${(e as Error).message}\n`);
+      return 2;
+    }
+  }
+  return main();
+}
+
 if (isMainModule()) {
-  main().then(
+  entry(process.argv).then(
     (code) => {
       process.exitCode = code;
     },

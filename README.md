@@ -4,7 +4,7 @@ A self-hosted harness that takes a GitHub issue a human has labelled, has a codi
 it unattended inside a locked-down container, and opens a **draft** pull request for a human to
 review. It never merges and never force-pushes, and it treats issue text as untrusted input.
 
-> **Status: v0, pre-1.0, slice 6: every piece from issue to draft PR, including intake (webhook, poller, repo allow-list) and the dashboard (REST, live SSE updates, Angular pages), is built and tested locally with fakes; none has run against real GitHub or the real `claude` yet.**
+> **Status: v0 slices complete (0 to 7), pre-1.0: every piece from issue to draft PR, including intake (webhook, poller, repo allow-list), the dashboard (REST, live SSE updates, Angular pages) and evals (a held-out-test judge in a network-less workbench), is built and tested locally with fakes; none has run against real GitHub or the real `claude` yet.**
 > `npx task run-local` runs Claude Code on your own login against a local repo and an issue file,
 > rehearses the repo's pre-push hooks and writes a patch and a bundle. It is **not a sandbox** and
 > has not yet been run against the real `claude` (see [Try it](#try-it-host-mode)). The
@@ -18,6 +18,9 @@ review. It never merges and never force-pushes, and it treats issue text as untr
 > with a fake agent. Intake is built: the Api's webhook listener (HMAC-verified, on its own port), the
 > Dispatcher's poller and `nightshift enqueue` all queue only repos listed in `poller.repos`, through one service, and the
 > Api's dashboard listener has its guard (Host check, bearer token, JSON-only writes, no CORS) and serves the dashboard (see [Open the dashboard](#open-the-dashboard)).
+> Evals are built: `nightshift eval run <case>` has an agent work on an issue, then judges its bundle with
+> hidden tests in a workbench with no network ([Run an eval](#run-an-eval)); one case exists and only the fake
+> agent has been through it.
 > [docs/design.md](docs/design.md) says what is built and what is still the plan.
 
 See [docs/design.md](docs/design.md) for how it is meant to work and what is not built, and
@@ -98,6 +101,28 @@ Exit code 0 for `changes` and `no_changes`, 1 for `failed`, 2 for a usage or set
 To read the work, run `git fetch <path>/shift.bundle nightshift/<shift-id>` in your repo, or apply
 the patch with `git am`. How it works, and what has not been verified, is in
 [docs/design.md](docs/design.md#what-runs-today-host-mode-slice-1).
+
+## Run an eval
+
+An eval gives an agent an issue on a repo at a fixed commit, then judges what it produced with tests it never
+saw. The judge runs in Docker with no network, so Docker must be running. The one case is `slugify-edges`.
+
+```sh
+npx task eval-check                                    # every case is sound: the base fails the hidden tests, the reference solution passes them
+npx task eval-run -- slugify-edges --agent fake        # the whole path with no model and no credit (add --mode sandbox to run the agent in a workbench too)
+```
+
+To run the real Claude, use a plain terminal (not one inside Claude Code) and your own login. Host mode is not
+a sandbox, and either way it spends model credit:
+
+```sh
+npx task eval-run -- slugify-edges --agent claude --mode host
+CLAUDE_CODE_OAUTH_TOKEN=... npx task eval-run -- slugify-edges --agent claude --mode sandbox
+```
+
+The report (`report.md`, `report.json`, the transcript and the judge's own `judge.json`) lands in
+`evals/results/<case>/<time>/`. The exit code is 0 when the run completed, solved or not. How to write a case
+is in [evals/README.md](evals/README.md); how it works is in [docs/design.md](docs/design.md#evals-slice-7).
 
 ## Run the stack
 
@@ -206,11 +231,14 @@ for the workbench and the Dispatcher is a known gap
 | `stack-build` | Build the Gatekeeper, Dispatcher and Api images (`nightshift-<name>:local`). Needs Docker, no secrets |
 | `stack-up` | Start the stack from `deploy/compose.yaml`, with secrets from `.env` ([Run the stack](#run-the-stack)) |
 | `stack-down` | Stop and remove the stack's containers and networks; the data volumes are kept |
+| `eval-check` | Check that every eval case is sound, with no agent (needs Docker; builds the workbench image) |
+| `eval-run` | Run an eval case: `npx task eval-run -- <case-id> --agent fake`. Prints how to run the real Claude |
 | `stack-check` | The compose topology test and the Dockerfile checks (`Category=Docker`; needs `docker compose`, not a running daemon) |
 
 ## Docs
 
 - [docs/design.md](docs/design.md): what runs today, how it is meant to work, and what is not built
+- [evals/README.md](evals/README.md): how to write and run an eval case
 - [CONTEXT.md](CONTEXT.md): versions and the domain glossary
 - [docs/adr/](docs/adr/): architecture decisions (0003 is the trust model)
 - [docs/roadmap/](docs/roadmap/): where it may go next, not yet decided
@@ -228,16 +256,17 @@ Directories marked *(planned)* do not exist yet. "Placeholder" means a project w
 ```
 nightshift/
 ├── src/
-│   ├── Nightshift.Core/        # repo contract, platform config, credential references, shift types
+│   ├── Nightshift.Core/        # repo contract, platform config, credential references, shift types, eval case parser
 │   ├── Nightshift.Queue/       # Postgres queue: migrations, capped claims, leases, events; intake service, webhook delivery ids
 │   ├── Nightshift.Sandbox/     # ISandbox, DockerSandbox, HardeningPolicy, reaper, FakeSandbox
 │   ├── Nightshift.Dispatcher/  # claims shifts, checks readiness, clones, hands off to the Gatekeeper; the poller
 │   ├── Nightshift.Gatekeeper/  # verifies a bundle, pushes, opens the draft PR, keeps verdicts
 │   ├── Nightshift.Api/         # webhook listener, dashboard listener and its guard (dashboard pages, REST and SSE)
-│   └── Nightshift.Cli/         # the `nightshift` command: `run-local` (host mode), `enqueue`
+│   └── Nightshift.Cli/         # the `nightshift` command: `run-local` (host mode), `enqueue`, `eval` (list, check, run)
 ├── tests/Nightshift.Tests/     # xUnit: contract parser, CLI, the Gatekeeper
 ├── tests/Nightshift.Dispatch.Tests/ # xUnit: queue (real Postgres), Dispatcher, poller, Api (webhook, listeners, guard), Docker sandbox, exposure
-├── agent-host/                 # TypeScript: prompt, claude-code adapter, rehearsal, guard hook
+├── agent-host/                 # TypeScript: prompt, claude-code adapter, rehearsal, guard hook, the eval judge
+├── evals/                      # eval cases (issue, repo, hidden tests, reference patch); results are gitignored
 ├── dashboard/                  # Angular app (sign-in, live shift list, detail, enqueue, workbenches, health) and its Playwright test in e2e/
 ├── images/workbench/           # workbench image and build.sh (agent host, Claude Code, managed settings)
 ├── images/gatekeeper/          # Gatekeeper image: git, and gitleaks pinned with a checked SHA256

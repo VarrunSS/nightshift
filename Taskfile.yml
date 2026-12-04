@@ -72,6 +72,32 @@ tasks:
     cmds:
       - dotnet run --project src/Nightshift.Cli -- run-local {{.CLI_ARGS}}
 
+  eval-check:
+    desc: "Prove every eval case is sound with no agent: the base fails the held-out tests, the reference solution passes them (needs Docker; builds the workbench image)"
+    vars:
+      IMAGE:
+        sh: bash images/workbench/build.sh
+    cmds:
+      - dotnet build Nightshift.slnx
+      - dotnet run --no-build --project src/Nightshift.Cli -- eval check --all --image {{.IMAGE}}
+
+  eval-run:
+    desc: "Run an eval case: npx task eval-run -- <case-id> --agent fake [--mode sandbox]. The real Claude is run from a plain terminal (see the message below)"
+    vars:
+      IMAGE:
+        sh: bash images/workbench/build.sh
+    cmds:
+      - dotnet build Nightshift.slnx
+      - cmd: echo "To run the real Claude, use a plain terminal (not one inside Claude Code, whose ANTHROPIC_BASE_URL the agent host refuses) with your own claude login:"
+        silent: true
+      - cmd: echo "  npx task eval-run -- slugify-edges --agent claude --mode host      (the agent runs as you)"
+        silent: true
+      - cmd: echo "  CLAUDE_CODE_OAUTH_TOKEN=... npx task eval-run -- slugify-edges --agent claude --mode sandbox"
+        silent: true
+      - cmd: echo "The judge always runs in Docker with no network. Results go to evals/results/<case>/<time>/."
+        silent: true
+      - dotnet run --no-build --project src/Nightshift.Cli -- eval run {{.CLI_ARGS}} --image {{.IMAGE}}
+
   db-up:
     desc: Start the local queue database (Postgres 17, 127.0.0.1:5433, password from .env POSTGRES_PASSWORD)
     dotenv: [".env"]
