@@ -13,6 +13,6 @@ public static partial class ShiftId
 
     public static bool IsValid(string? id) => id is not null && Valid().IsMatch(id);
 
-    [GeneratedRegex("^[a-z0-9-]{1,64}$")]
+    [GeneratedRegex("^[a-z0-9-]{1,64}\\z")]
     private static partial Regex Valid();
 }

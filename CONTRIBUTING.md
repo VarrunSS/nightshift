@@ -135,17 +135,19 @@ max_commits: 5                 # optional: most commits the agent may make
 - The repo's own git hooks are the gate: `setup` installs them, and the rehearsal runs the
   pre-push hook. `check` is a fast loop the agent may run between commits. Nightshift never treats
   it as the gate.
-- `protected` extends a default list of paths the agent may not change (CI config, lint and
-  format config, hook directories, `.gitmodules`, `.gitattributes`, CODEOWNERS and
-  `.nightshift.yml`). The Gatekeeper rejects a bundle that touches one, in the net diff or in any
+- `protected` extends a default list of paths the agent may not change: CI config, lint and
+  format config, hook directories, agent and secret-scanner config (`.claude/`, `.mcp.json`,
+  `.gitleaks.toml`), `.gitmodules`, `.gitattributes`, CODEOWNERS and `.nightshift.yml`. The full
+  list is `ProtectedPaths.Defaults` in `src/Nightshift.Gatekeeper/ProtectedPaths.cs`. The Gatekeeper rejects a bundle that touches one, in the net diff or in any
   single commit. An `add` entry without a slash matches that name at any depth; one with a slash is
   anchored at the repo root. `allow` entries are anchored at the root. Matching ignores case, and
   `add` wins over `allow`.
 - Tests are not protected by default. Add the ones that judge your code.
 
 `RepoContract` in `Nightshift.Core` parses it, and `nightshift run-local` reads it from the base
-commit with `git show`. The `protected` lists are parsed and validated but nothing enforces them
-until the Gatekeeper (slice 2).
+commit with `git show`. The Gatekeeper enforces the `protected` lists, reading them from the base
+commit, never from the agent's branch, so a change on the branch cannot widen what the agent may
+touch. A malformed `protected` section makes the Gatekeeper refuse every bundle until it is fixed.
 
 ## Signed commits
 

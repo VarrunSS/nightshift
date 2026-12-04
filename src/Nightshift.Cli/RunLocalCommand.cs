@@ -394,9 +394,9 @@ public static partial class RunLocalCommand
         }
     }
 
-    [GeneratedRegex("^[0-9a-f]{40}$")]
+    [GeneratedRegex("^[0-9a-f]{40}\\z")]
     private static partial Regex FullSha();
 
-    [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$")]
+    [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}\\z")]
     private static partial Regex PlainRef();
 }
