@@ -4,8 +4,9 @@
 # Bash and PowerShell on Windows; the shell scripts are called through `bash`.
 version: "3"
 
-# POSTGRES_PASSWORD for db-up comes from the gitignored .env (see .env.example).
-dotenv: [".env"]
+# The gitignored .env holds the stack's secrets. It is loaded only by the tasks that need it (db-up here,
+# and the stack tasks through `docker compose --env-file`), never globally: a global load would hand
+# those values to every task, the tests included.
 
 tasks:
   default:
@@ -73,6 +74,7 @@ tasks:
 
   db-up:
     desc: Start the local queue database (Postgres 17, 127.0.0.1:5433, password from .env POSTGRES_PASSWORD)
+    dotenv: [".env"]
     preconditions:
       - sh: test -n "$POSTGRES_PASSWORD"
         msg: set POSTGRES_PASSWORD in .env first (copy .env.example)
