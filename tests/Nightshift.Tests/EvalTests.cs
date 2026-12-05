@@ -393,22 +393,9 @@ public sealed class CaseRepositoryTests : IDisposable
 
 internal static class EvalFiles
 {
-    public static string RepoRoot()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "Nightshift.slnx")))
-            {
-                return dir.FullName;
-            }
-        }
+    public static string CasesDirectory() => Path.Combine(RepoPaths.Root(), "evals", "cases");
 
-        throw new InvalidOperationException("Nightshift.slnx not found above " + AppContext.BaseDirectory);
-    }
-
-    public static string CasesDirectory() => Path.Combine(RepoRoot(), "evals", "cases");
-
-    public static bool HostAgentReady { get; } = File.Exists(Path.Combine(RepoRoot(), "agent-host", "dist", "main.js")) && Probe("node", "--version");
+    public static bool HostAgentReady { get; } = File.Exists(Path.Combine(RepoPaths.Root(), "agent-host", "dist", "main.js")) && Probe("node", "--version");
 
     private static bool Probe(string file, string arg)
     {

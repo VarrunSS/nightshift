@@ -96,27 +96,14 @@ public sealed partial class ComposeTopologyTests
         ["CLAUDE_CODE_OAUTH_TOKEN"] = "placeholder-model-token",
     };
 
-    private static string RepoRoot()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "Nightshift.slnx")))
-            {
-                return dir.FullName;
-            }
-        }
-
-        throw new InvalidOperationException("Nightshift.slnx was not found above the test binaries");
-    }
-
-    private static string ComposePath() => Path.Combine(RepoRoot(), "deploy", "compose.yaml");
+    private static string ComposePath() => Path.Combine(RepoPaths.Root(), "deploy", "compose.yaml");
 
     private static JsonElement Render(IReadOnlyDictionary<string, string>? env = null)
     {
         var (exit, output, error) = ComposeAvailability.Run(
             ["compose", "-f", ComposePath(), "config", "--format", "json"],
             env ?? PlaceholderEnv,
-            RepoRoot());
+            RepoPaths.Root());
         Assert.True(exit == 0, $"docker compose config failed: {error}");
         return JsonDocument.Parse(output).RootElement.Clone();
     }
@@ -241,7 +228,7 @@ public sealed partial class ComposeTopologyTests
     [ComposeFact]
     public void EveryImageIsPinnedByDigestOrBuiltFromTheImagesDirectory()
     {
-        var root = RepoRoot();
+        var root = RepoPaths.Root();
         foreach (var service in Render().GetProperty("services").EnumerateObject())
         {
             var image = service.Value.GetProperty("image").GetString() ?? string.Empty;
@@ -386,7 +373,7 @@ public sealed partial class ComposeTopologyTests
         foreach (var name in new[] { "POSTGRES_PASSWORD", "NIGHTSHIFT_GATE_KEY", "NIGHTSHIFT_GITHUB_READ_TOKEN", "NIGHTSHIFT_GITHUB_WRITE_TOKEN", "NIGHTSHIFT_ALLOWED_REPOS", "NIGHTSHIFT_WEBHOOK_SECRET", "NIGHTSHIFT_DASHBOARD_TOKEN" })
         {
             var without = PlaceholderEnv.Where(p => p.Key != name).ToDictionary(p => p.Key, p => p.Value);
-            var (exit, _, error) = ComposeAvailability.Run(["compose", "-f", ComposePath(), "config", "--format", "json"], without, RepoRoot());
+            var (exit, _, error) = ComposeAvailability.Run(["compose", "-f", ComposePath(), "config", "--format", "json"], without, RepoPaths.Root());
             if (exit == 0)
             {
                 // A variable the host environment also defines would be inherited; skip that name rather than fail on the host's setup.

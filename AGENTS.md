@@ -56,3 +56,24 @@ output.
 
 None yet. The GitHub repo for Nightshift has not been created, and Nightshift has not been
 pointed at any repo.
+
+### Slash commands
+
+Three Claude Code commands live in `.claude/commands/`:
+
+- `/project-tour`: a guided tour of the repo in eleven stops. Takes a stop number, or shows the menu. It
+  answers from `docs/` and the root docs, and runs no command other than read-only `git show` and
+  `git log`.
+- `/update-docs`: reads recent commits and suggests which docs to update, using the table in
+  `CONTRIBUTING.md#keeping-the-docs-true`. It edits only after you approve.
+- `/check-docs-drift`: checks the docs against the code (not the deployed stack) and reports drift.
+
+### Docs come with the change
+
+Update the docs that `CONTRIBUTING.md#keeping-the-docs-true` names for the code area you changed, in the
+same commit. A changed doc section also means checking the FAQ entries and tour stops that cite it.
+
+### CLAUDE.md
+
+`CLAUDE.md` contains only `@AGENTS.md`, so Claude Code reads these conventions and nobody keeps two copies.
+Edit `AGENTS.md`, not `CLAUDE.md`.

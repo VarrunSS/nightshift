@@ -69,8 +69,33 @@ git push origin <branch>:main
   Run `npx task test` before you push. Tests that need Docker carry `[Trait("Category", "Docker")]`
   and are skipped by `npx task test-short` and in CI.
 - **Docs come with the change.** Update the docs in the same PR. They are not a separate task.
+  [Keeping the docs true](#keeping-the-docs-true) says which docs a change touches.
 - **The description says what, why and how you tested it,** and links the issue (`Closes #N`).
 - **Open it as a draft** when you want early feedback.
+
+### Keeping the docs true
+
+Each code area has docs that must change in the same commit. Paths are relative to the repo root.
+
+| If you change... | Update... |
+|---|---|
+| `src/Nightshift.Gatekeeper/` | [the Gatekeeper's checks](docs/design.md#the-gatekeepers-checks), [the verdict store](docs/design.md#the-verdict-store) or [start-up checks](docs/design.md#start-up-checks); [ADR 0003](docs/adr/0003-trust-boundaries-and-separate-gatekeeper.md) if a trust boundary moves; [the repo contract](#nightshiftyml-the-repo-contract) if the protected defaults or the contract change |
+| `src/Nightshift.Queue/`, `src/Nightshift.Dispatcher/` | [the queue and the Dispatcher](docs/design.md#the-queue-and-the-dispatcher-slice-3); [ADR 0002](docs/adr/0002-postgres-queue-with-skip-locked.md) if claims, leases or caps change |
+| `src/Nightshift.Api/` (webhook, guard) | [Intake](docs/design.md#intake-slice-5); the amendments in [ADR 0003](docs/adr/0003-trust-boundaries-and-separate-gatekeeper.md) if a listener or guard rule moves |
+| `src/Nightshift.Api/Dashboard/`, `dashboard/` | [the dashboard](docs/design.md#the-dashboard-slice-6) |
+| `src/Nightshift.Sandbox/`, `images/workbench/`, a workbench in `nightshift.yml` | [the Docker sandbox](docs/design.md#the-docker-sandbox-slice-4); [exposure](docs/research/exposure.md#findings) if the results change; [ADR 0005](docs/adr/0005-host-mode-and-sandbox-mode.md) if a mode changes |
+| `agent-host/` | [what runs today](docs/design.md#what-runs-today-host-mode-slice-1), [the rehearsal](docs/design.md#the-rehearsal) or [credentials](docs/design.md#credentials); [ADR 0004](docs/adr/0004-pluggable-agent-adapters-and-credential-references.md) if an adapter or credential rule changes |
+| `deploy/`, `images/dispatcher/`, `images/gatekeeper/`, `images/api/` | [the deploy stack](docs/design.md#the-deploy-stack-slice-4) and the README's [Run the stack](README.md#run-the-stack) |
+| `evals/`, `src/Nightshift.Cli/Evals/` | [ADR 0006](docs/adr/0006-evals-held-out-after-the-agent-and-a-networkless-judge.md), [evals/README.md](evals/README.md) and [Evals](docs/design.md#evals-slice-7) |
+| `Taskfile.yml`, `src/Nightshift.Cli/` | the README's [Tasks](README.md#tasks) and [Getting started](README.md#getting-started) |
+| A new or changed term | [CONTEXT.md](CONTEXT.md#language) |
+| Something newly built | [Pieces and where they live](docs/design.md#pieces-and-where-they-live) and [What is not built](docs/design.md#what-is-not-built), and the README's status |
+| A changed doc section | the FAQ entries and tour stops that cite it: search `docs/project-tour/` for the section's `path#anchor` |
+
+Two Claude Code commands help. `/update-docs` reads your recent commits and suggests which docs to
+update, and edits only after you approve. `/check-docs-drift` checks the docs against the code and
+reports what disagrees. `TourTests` fails on a broken path, anchor, task name or FAQ id in the
+[project tour](docs/project-tour/README.md).
 
 ### Merging
 

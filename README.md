@@ -62,6 +62,11 @@ npx task lint       # dotnet format check and the agent host typecheck
 npx task build      # build the solution, the agent host and the dashboard
 ```
 
+On Windows, use Git Bash, or call `npx.cmd task <name>` from PowerShell.
+
+New here? With Claude Code, run `/project-tour` in this repo for a guided tour. Without it, read
+[docs/project-tour](docs/project-tour/README.md).
+
 ## Try it: host mode
 
 > **Host mode is not a sandbox.** The agent runs as you, on your own `claude` login, with
@@ -237,6 +242,7 @@ for the workbench and the Dispatcher is a known gap
 
 ## Docs
 
+- [docs/project-tour/](docs/project-tour/README.md): a guided tour in eleven stops, with an [FAQ](docs/project-tour/faq.md); `/project-tour` runs it in Claude Code
 - [docs/design.md](docs/design.md): what runs today, how it is meant to work, and what is not built
 - [evals/README.md](evals/README.md): how to write and run an eval case
 - [CONTEXT.md](CONTEXT.md): versions and the domain glossary
