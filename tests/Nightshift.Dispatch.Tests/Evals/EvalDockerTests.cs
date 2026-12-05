@@ -66,7 +66,7 @@ internal static class EvalDockerSupport
         return (code, stdout.ToString(), stderr.ToString());
     }
 
-    public static JsonElement ReadJson(string path) => JsonDocument.Parse(File.ReadAllText(path)).RootElement;
+    public static JsonElement ReadJson(string path) => JsonElement.Parse(File.ReadAllText(path));
 
     public static string NewDirectory(string prefix)
     {

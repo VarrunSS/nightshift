@@ -167,7 +167,7 @@ public sealed class DashboardStreamTests(PostgresFixture postgres)
         var first = await stream.MessageAsync();
         var second = await stream.MessageAsync();
 
-        Assert.Equal(new[] { c, b }.Select(i => i.ToString("D")).OrderBy(x => x, StringComparer.Ordinal), new[] { first, second }.Select(m => JsonDocument.Parse(m.Data).RootElement.GetProperty("shift").GetString()!).OrderBy(x => x, StringComparer.Ordinal));
+        Assert.Equal(new[] { c, b }.Select(i => i.ToString("D")).OrderBy(x => x, StringComparer.Ordinal), new[] { first, second }.Select(m => JsonElement.Parse(m.Data).GetProperty("shift").GetString()!).OrderBy(x => x, StringComparer.Ordinal));
         Assert.True(long.Parse(first.Id!, System.Globalization.CultureInfo.InvariantCulture) < long.Parse(second.Id!, System.Globalization.CultureInfo.InvariantCulture));
     }
 

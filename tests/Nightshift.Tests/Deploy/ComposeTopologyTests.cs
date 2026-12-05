@@ -105,7 +105,7 @@ public sealed partial class ComposeTopologyTests
             env ?? PlaceholderEnv,
             RepoPaths.Root());
         Assert.True(exit == 0, $"docker compose config failed: {error}");
-        return JsonDocument.Parse(output).RootElement.Clone();
+        return JsonElement.Parse(output);
     }
 
     private static JsonElement Service(JsonElement config, string name) => config.GetProperty("services").GetProperty(name);

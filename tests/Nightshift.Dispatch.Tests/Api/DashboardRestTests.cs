@@ -304,7 +304,7 @@ public sealed class DashboardRestTests(PostgresFixture postgres)
 
         using var response = await client.GetAsync("/api/v1/workbenches");
         var text = await response.Content.ReadAsStringAsync();
-        var list = JsonDocument.Parse(text).RootElement;
+        var list = JsonElement.Parse(text);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(["claude", "smoke"], list.EnumerateArray().Select(w => w.GetProperty("name").GetString()));
@@ -373,7 +373,7 @@ public sealed class DashboardHealthWithoutDatabaseTests
         using var client = world.Dashboard();
 
         using var response = await client.GetAsync("/api/v1/health");
-        var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        var body = JsonElement.Parse(await response.Content.ReadAsStringAsync());
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("degraded", body.GetProperty("status").GetString());

@@ -9,7 +9,7 @@ namespace Nightshift.Dispatch.Tests.Api;
 [Trait("Category", "Docker")]
 public sealed class WebhookPostgresTests(PostgresFixture postgres)
 {
-    private static string Word(string body) => JsonDocument.Parse(body).RootElement.GetProperty("status").GetString()!;
+    private static string Word(string body) => JsonElement.Parse(body).GetProperty("status").GetString()!;
 
     private async Task<(ApiWorld World, QueueDb Db)> StartAsync()
     {

@@ -479,7 +479,7 @@ public sealed class EvalRunnerTests : IDisposable
 
     private string[] RunArgs(params string[] more) => ["run", "slugify-edges", "--mode", "host", "--agent", "fake", "--image", Image, "--out", Out, .. more];
 
-    private JsonElement ReadReport() => JsonDocument.Parse(File.ReadAllText(Path.Combine(Out, "report.json"))).RootElement;
+    private JsonElement ReadReport() => JsonElement.Parse(File.ReadAllText(Path.Combine(Out, "report.json")));
 
     [HostEvalFact]
     public async Task AFakeAgentRunIsScoredFromWhatTheJudgeMeasured()

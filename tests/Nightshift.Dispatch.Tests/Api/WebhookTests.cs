@@ -22,9 +22,9 @@ public sealed class WebhookTests : IDisposable
         return (response.StatusCode, await response.Content.ReadAsStringAsync());
     }
 
-    private static string Word(string body) => JsonDocument.Parse(body).RootElement.GetProperty("status").GetString()!;
+    private static string Word(string body) => JsonElement.Parse(body).GetProperty("status").GetString()!;
 
-    private static string Reason(string body) => JsonDocument.Parse(body).RootElement.GetProperty("reason").GetString()!;
+    private static string Reason(string body) => JsonElement.Parse(body).GetProperty("reason").GetString()!;
 
     [Fact]
     public async Task ASignedLabelEventQueuesOnlyTheRepoTheIssueAndTheDeliveryId()
@@ -118,7 +118,7 @@ public sealed class WebhookTests : IDisposable
     public async Task ASignatureOverReSerialisedJsonIsRefusedBecauseTheRawBytesAreWhatIsSigned()
     {
         var raw = ApiWorld.Payload();
-        var reSerialised = JsonSerializer.Serialize(JsonDocument.Parse(raw).RootElement, Indented);
+        var reSerialised = JsonSerializer.Serialize(JsonElement.Parse(raw), Indented);
         Assert.NotEqual(raw, reSerialised);
 
         // The sender signs the pretty-printed form but the bytes on the wire are the compact form.

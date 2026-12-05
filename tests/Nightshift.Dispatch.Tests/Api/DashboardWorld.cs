@@ -82,6 +82,6 @@ internal sealed class DashboardWorld : IAsyncDisposable
     private static async Task<JsonElement> Parse(HttpResponseMessage response)
     {
         var text = await response.Content.ReadAsStringAsync();
-        return text.Length == 0 ? default : JsonDocument.Parse(text).RootElement.Clone();
+        return text.Length == 0 ? default : JsonElement.Parse(text);
     }
 }
