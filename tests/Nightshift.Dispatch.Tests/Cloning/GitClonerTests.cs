@@ -22,7 +22,7 @@ public sealed class GitClonerTests : IDisposable
     {
         using var remote = await TestRemote.CreateAsync();
 
-        using var clone = await Cloner(remote).CloneAsync("Owner/App", "main", CancellationToken.None);
+        using var clone = await Cloner(remote).CloneAsync("owner/app", "main", CancellationToken.None);
 
         Assert.Equal(remote.MainSha, clone.BaseSha);
         Assert.Equal("true", await TestGit.RunAsync(clone.Path, "rev-parse", "--is-bare-repository"));
