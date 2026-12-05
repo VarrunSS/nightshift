@@ -22,10 +22,11 @@ transcripts (which can contain secrets).
 
 ## Decision
 
-Three parties, each with one credential and no route to the others' credentials: the
+Three parties, each holding one credential for its own use and with no route to the others': the
 **Dispatcher** (GitHub read token), the **workbench** (model credential) and the **Gatekeeper**
 (GitHub write token). Nothing any of them is sent is trusted without a check made by someone
-else.
+else. The Dispatcher also carries the model credential, only to hand it to a workbench by name; it
+never uses it ([design](../design.md#trust-boundaries)).
 
 - **A separate Gatekeeper service** is the only holder of the write token. It verifies the
   bundle itself and opens a draft PR. It never merges and never force-pushes.

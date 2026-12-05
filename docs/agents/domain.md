@@ -52,5 +52,6 @@ silently.
 
 ## Never describe the plan as the product
 
-Most of Nightshift is not built. Don't write docs, comments or PR text that say a planned piece
-exists. Check `docs/design.md`, "What is not built".
+The v0 slices are built, but some pieces are still planned and none has run against real GitHub yet.
+Don't write docs, comments or PR text that say a planned piece exists. Check `docs/design.md`, "What
+is not built" and "Not verified".

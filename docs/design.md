@@ -288,7 +288,9 @@ The full reasoning is in [ADR 0003](adr/0003-trust-boundaries-and-separate-gatek
 - **The issue text, the target repo's contents and the agent's output are all untrusted.** Each
   is checked by something that does not depend on it.
 - **Three parties, three credentials.** The Dispatcher has the GitHub read token, the workbench
-  has the model credential, and the Gatekeeper has the GitHub write token. No party holds two.
+  has the model credential, and the Gatekeeper has the GitHub write token. No party holds two of
+  them for its own use (the Dispatcher carries the model credential only to hand it to a workbench by
+  name; see [Who holds what](#who-holds-what)).
 - **The workbench is the only place agent code runs,** under a hardening floor (non-root, no
   capabilities, read-only root, limits, image pinned by digest, no Docker socket).
 - **The Gatekeeper is a separate service.** A compromised Dispatcher cannot push, and a
@@ -445,7 +447,7 @@ and never echo input.
 | `GET health` | Always 200 with `status` `ok` or `degraded`: database reachable, migrations applied, queued and active counts, paused accounts, and the Dispatcher's heartbeat age |
 
 The Dispatcher has no heartbeat table, so the heartbeat age is derived from the newest lease on an active
-shift (a lease is renewed every 30 seconds for 90) and is null when nothing is running.
+shift (a lease is renewed every 20 seconds for 90) and is null when nothing is running.
 
 ### SSE: `GET /api/v1/stream`
 
@@ -679,6 +681,16 @@ and edits to its own policy files. In sandbox mode it is installed through Claud
 settings; in host mode (slice 1) it is passed with `--settings`, with repo settings ignored. It is a
 guard, not a boundary: the real check is the Gatekeeper's, which does not run the repo's hooks at
 all.
+
+**A hook git cannot run.** Git skips a `pre-push` hook that is not executable (no exec bit, or a
+`noexec` mount) and still exits 0, so a push could pass while no check ever looked at the work. The
+rehearsal therefore pushes with `-c advice.ignoredHook=true`, which makes git print "hook was ignored
+because it's not set as executable", and `hookWasIgnored` in `agent-host/src/rehearsal.ts` looks for
+that text in the output. If it is there the attempt **fails closed**: it is a failed rehearsal like any
+other, goes back to the agent as feedback and counts towards the three. The flag is on the command
+line, so the agent cannot turn the hint off. This was found in slice 1b on a `noexec` workspace
+([research](research/workbench-spike.md)) and is why the workbench's `/workspace` is mounted `exec`
+([the floor](#the-docker-sandbox-slice-4)).
 
 ## The Gatekeeper's checks
 
