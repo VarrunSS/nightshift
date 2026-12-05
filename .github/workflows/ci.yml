@@ -22,7 +22,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v5  # TODO: pin to commit SHA
         with:
-          dotnet-version: 10.x
+          global-json-file: global.json
 
       - run: dotnet format Nightshift.slnx --verify-no-changes
 

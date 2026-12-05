@@ -39,7 +39,7 @@ token, then checks the result and opens a draft PR. The reasons for each step ar
 
 ## Requirements
 
-- [.NET 10 SDK](https://dot.net)
+- [.NET 10 SDK](https://dot.net) (`global.json` pins the 10.0 SDK, any feature band, so a newer major SDK on the machine is not used)
 - [Node](https://nodejs.org) 24 or later, with npm
 - [git](https://git-scm.com)
 - Optional: Docker Desktop (for the Docker-backed tests, the stack and the workbench),
