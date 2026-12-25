@@ -437,6 +437,25 @@ public sealed class HostEvalFactAttribute : FactAttribute
 public sealed class EvalRunnerTests : IDisposable
 {
     private const string Image = "nightshift-workbench@sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+    private const string PlaceholderConfig = """
+        limits:
+          global: 1
+          per_repo: 1
+          per_account: 1
+        workbenches:
+          eval:
+            agent: none
+            image: nightshift-workbench@sha256:<not built yet>
+            command: ["judge"]
+            network: none
+            memory: 1GiB
+            cpus: 1
+            pids: 256
+            workspace: 256MiB
+            timeout: 10m
+        """;
+
     private readonly string _root = Path.Combine(Path.GetTempPath(), "nightshift-evalrun-" + Guid.NewGuid().ToString("N")[..10]);
 
     public void Dispose() => RunLocalCommand.DeleteDirectory(_root);
@@ -679,11 +698,23 @@ public sealed class EvalRunnerTests : IDisposable
     [HostEvalFact]
     public async Task ThePlaceholderImageIsRefusedWithTheWayToBuildOne()
     {
-        var (code, _, stderr) = await RunAsync(Judge(), ["run", "slugify-edges", "--mode", "host", "--agent", "fake", "--out", Out]);
+        // Its own config, not the repo's: an owner who has pinned their image there must not fail this test.
+        Directory.CreateDirectory(_root);
+        await File.WriteAllTextAsync(Path.Combine(_root, "nightshift.yml"), PlaceholderConfig);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+
+        var code = await EvalCommand.RunAsync(
+            ["run", "slugify-edges", "--mode", "host", "--agent", "fake", "--cases", EvalFiles.CasesDirectory(), "--out", Out],
+            stdout,
+            stderr,
+            CancellationToken.None,
+            new EvalContext(() => Judge(), Root: _root));
 
         Assert.Equal(2, code);
-        Assert.Contains("images/workbench/build.sh", stderr, StringComparison.Ordinal);
-        Assert.Contains("--image", stderr, StringComparison.Ordinal);
+        Assert.Contains("the image is a placeholder", stderr.ToString(), StringComparison.Ordinal);
+        Assert.Contains("images/workbench/build.sh", stderr.ToString(), StringComparison.Ordinal);
+        Assert.Contains("--image", stderr.ToString(), StringComparison.Ordinal);
     }
 
     [HostEvalFact]
