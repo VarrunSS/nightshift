@@ -13,6 +13,7 @@ using Nightshift.Api;
 using Nightshift.Api.Dashboard;
 using Nightshift.Api.Webhook;
 using Nightshift.Queue;
+using Nightshift.Tests;
 
 namespace Nightshift.Dispatch.Tests.Api;
 
@@ -147,7 +148,7 @@ internal sealed class ApiWorld : IDisposable
             settings[name] = value;
         }
 
-        _factory = new WebApplicationFactory<ApiApp>().WithWebHostBuilder(builder =>
+        _factory = new StartupOrderedFactory<ApiApp>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment(development ? "Development" : "Production");
             builder.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(settings));
