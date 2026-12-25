@@ -262,6 +262,44 @@ public sealed class PlatformConfigTests
         Assert.Contains(Problems(Replace("agent: none", "agent: none\n    auth: subscription")), p => p.Contains("does not apply to agent: none", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("claude-sonnet-5-5")]
+    [InlineData("opus")]
+    [InlineData("sonnet[1m]")]
+    public void AWorkbenchCanNameItsModel(string model)
+    {
+        var config = PlatformConfig.Parse(Replace("auth: subscription", $"auth: subscription\n    model: {model}"));
+
+        Assert.Equal(model, config.Workbenches["claude"].Model);
+    }
+
+    [Fact]
+    public void WithoutAModelTheChoiceIsLeftToTheAgent()
+    {
+        Assert.Null(PlatformConfig.Parse(Valid).Workbenches["claude"].Model);
+    }
+
+    [Theory]
+    [InlineData("\"\"")]
+    [InlineData("--dangerously-skip-permissions")]
+    [InlineData("claude sonnet")]
+    [InlineData("\"sonnet\\n\"")]
+    [InlineData("[sonnet, opus]")]
+    public void AModelThatCouldNotBeANameIsRefused(string model)
+    {
+        var problems = Problems(Replace("auth: subscription", $"auth: subscription\n    model: {model}"));
+
+        Assert.Contains(problems, p => p.StartsWith("workbenches.claude.model must be", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AModelDoesNotApplyWhenNoAgentRuns()
+    {
+        var problems = Problems(Replace("agent: none", "agent: none\n    model: sonnet"));
+
+        Assert.Contains(problems, p => p.Contains("workbenches.smoke.model does not apply to agent: none", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void ThePollerIsChecked()
     {

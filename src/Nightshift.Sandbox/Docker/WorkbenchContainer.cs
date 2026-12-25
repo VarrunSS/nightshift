@@ -37,9 +37,9 @@ public static class WorkbenchContainer
 
     /// <summary>
     /// The environment the agent host reads, plus the credentials of this workbench and nothing else. The agent host gets the
-    /// time limit so it can stop and write its output before the container is killed.
+    /// time limit so it can stop and write its output before the container is killed, and the profile's model if it names one.
     /// </summary>
-    public static IReadOnlyList<string> Environment(IReadOnlyDictionary<string, string> credentials, TimeSpan timeout)
+    public static IReadOnlyList<string> Environment(IReadOnlyDictionary<string, string> credentials, TimeSpan timeout, string? model = null)
     {
         var env = new List<string>
         {
@@ -50,6 +50,11 @@ public static class WorkbenchContainer
             "HOME=" + HardeningPolicy.WorkspaceMount + "/home",
             "NIGHTSHIFT_TIME_LIMIT_MS=" + ((long)timeout.TotalMilliseconds).ToString(CultureInfo.InvariantCulture),
         };
+        if (model is not null)
+        {
+            env.Add("NIGHTSHIFT_MODEL=" + model);
+        }
+
         env.AddRange(credentials.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => $"{c.Key}={c.Value}"));
         return env;
     }
@@ -75,7 +80,7 @@ public static class WorkbenchContainer
             Name = names.Container,
             Image = profile.Image,
             User = user,
-            Env = [.. Environment(request.Env, request.Timeout)],
+            Env = [.. Environment(request.Env, request.Timeout, profile.Model)],
             Cmd = profile.Command is { Count: > 0 } ? [.. profile.Command] : null,
             Labels = Labels(request.ShiftId, request.Attempt, profile.Name),
             AttachStdin = false,

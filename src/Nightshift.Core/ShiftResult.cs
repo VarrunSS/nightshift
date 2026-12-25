@@ -26,4 +26,5 @@ public sealed record ShiftResult(
     string? RateLimitResetsAt,
     string Adapter,
     string Auth,
-    bool TranscriptTruncated = false);
+    bool TranscriptTruncated = false,
+    string? Model = null);

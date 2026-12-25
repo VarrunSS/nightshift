@@ -22,6 +22,7 @@ public sealed record PollerConfig(string Cron, IReadOnlyList<PollerRepo> Repos);
 /// <c>network: none</c>: the container joins no network at all, only its own loopback. For a workbench that runs no agent and must not be able to
 /// open a connection to anything (the eval judge, ADR 0006). Implies <see cref="Internal"/>.
 /// </param>
+/// <param name="Model">What the agent CLI gets as its model: a full name or an alias. Null leaves the choice to the CLI.</param>
 public sealed record WorkbenchProfile(
     string Name,
     string Agent,
@@ -36,7 +37,8 @@ public sealed record WorkbenchProfile(
     TimeSpan Timeout,
     bool Internal,
     string? UnusableReason,
-    bool NoNetwork = false)
+    bool NoNetwork = false,
+    string? Model = null)
 {
     public const string AgentClaudeCode = "claude-code";
     public const string AgentNone = "none";

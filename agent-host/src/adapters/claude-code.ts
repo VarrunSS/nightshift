@@ -9,6 +9,7 @@
 //   --strict-mcp-config           use only MCP servers named by --mcp-config (none), ignoring repo config
 //   --settings <file>             the session settings: the guard hook and deny rules
 //   --permission-mode bypassPermissions
+//   --model <name>                only when one is set; otherwise the CLI's own default applies
 //   -r, --resume <session-id>     continue the earlier session for feedback rounds
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -44,6 +45,8 @@ export interface ClaudeCodeOptions {
   guardHookPath: string;
   /** The environment used to find the binary and read NIGHTSHIFT_CLAUDE_* overrides. */
   env: Env;
+  /** The model, as a full name or an alias. Unset leaves the choice to the CLI. */
+  model?: string | undefined;
   /** Kill the CLI after this long. Default one hour. */
   timeoutMs?: number;
 }
@@ -116,6 +119,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       "--settings", this.ensureSettings(),
       "--permission-mode", "bypassPermissions",
     ];
+    if (this.options.model !== undefined) args.push("--model", this.options.model);
     if (resumeSessionId !== undefined) args.push("--resume", resumeSessionId);
     return args;
   }
@@ -128,6 +132,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
     let rateLimited = false;
     let resetsAt: string | undefined;
     let sessionId: string | undefined;
+    let model: string | undefined;
 
     const onLine = (line: string): void => {
       request.transcript.line(line);
@@ -140,6 +145,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       if (typeof event !== "object" || event === null) return;
       const e = event as Record<string, unknown>;
       if (typeof e["session_id"] === "string") sessionId = e["session_id"];
+      if (e["type"] === "system" && e["subtype"] === "init" && typeof e["model"] === "string") model = e["model"].slice(0, 100);
       if (e["type"] === "result") resultEvent = e;
       if (e["type"] === "rate_limit_event") {
         const info = e["rate_limit_info"];
@@ -171,7 +177,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       resetsAt = resetTimeFromText(text) ?? resetsAt;
     }
 
-    const base = { summary: text, sessionId, rateLimited, rateLimitResetsAt: resetsAt };
+    const base = { summary: text, sessionId, model, rateLimited, rateLimitResetsAt: resetsAt };
     if (result.timedOut) return { ok: false, failure: "the agent timed out", ...base };
     if (resultEvent === undefined) {
       const stderr = result.stderr.trim().split(/\r?\n/).slice(-5).join(" | ").slice(0, 500);

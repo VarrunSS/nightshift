@@ -307,7 +307,7 @@ public sealed partial class EvalRunner(EvalContext context, TextWriter stdout, T
                 judge.Problem,
                 judge.DurationMs,
                 clock.ElapsedMilliseconds,
-                new EvalVersions(CliVersion(options), options.Mode == EvalModes.Sandbox ? agentProfile!.Image : null, agent.PromptHash, options.Mode, options.Agent));
+                new EvalVersions(CliVersion(options), EvalReport.Cell(scrubber.Scrub(agent.Model ?? string.Empty)) is { Length: > 0 } model ? model : null, options.Mode == EvalModes.Sandbox ? agentProfile!.Image : null, agent.PromptHash, options.Mode, options.Agent));
 
             var markdown = report.ToMarkdown(judge.Report);
             Directory.CreateDirectory(destination);
@@ -369,11 +369,15 @@ public sealed partial class EvalRunner(EvalContext context, TextWriter stdout, T
     private async Task<AgentPhase> RunHostAgentAsync(EvalCase evalCase, EvalRunOptions options, Prepared prepared, string temp, CancellationToken cancellationToken)
     {
         var agentOut = Path.Combine(temp, "agent-out");
-        Dictionary<string, string?>? hostEnv = null;
+        var hostEnv = new Dictionary<string, string?>(StringComparer.Ordinal);
         if (options.Agent == EvalAgents.Fake)
         {
             // The fake CLI stands in for `claude`; the credential check refuses a proxy in the environment, which this one may have.
-            hostEnv = RefusedByCredentialCheck.ToDictionary(name => name, _ => (string?)null, StringComparer.Ordinal);
+            foreach (var name in RefusedByCredentialCheck)
+            {
+                hostEnv[name] = null;
+            }
+
             hostEnv["NIGHTSHIFT_CLAUDE_BIN"] = "node";
             hostEnv["NIGHTSHIFT_CLAUDE_ARGS_PREFIX"] = Path.Combine(Root, "agent-host", "test", "fixtures", "fake-claude.mjs");
             hostEnv["FAKE_MODE"] = "apply-patch";
@@ -382,6 +386,12 @@ public sealed partial class EvalRunner(EvalContext context, TextWriter stdout, T
             {
                 hostEnv[name] = value;
             }
+        }
+
+        // The model a sandbox run would get, so the two modes can be compared. Without one, NIGHTSHIFT_MODEL is left as it is.
+        if (_config!.Workbenches.TryGetValue("claude", out var claude) && claude.Model is not null)
+        {
+            hostEnv["NIGHTSHIFT_MODEL"] = claude.Model;
         }
 
         var watch = Stopwatch.StartNew();
@@ -503,7 +513,7 @@ public sealed partial class EvalRunner(EvalContext context, TextWriter stdout, T
             var why = timedOut ? "the agent phase timed out"
                 : outcome is { OomKilled: true } ? "the workbench ran out of memory"
                 : problem ?? (outcome is null ? "the agent host wrote no result.json" : $"the agent host wrote no result.json (exit {outcome.ExitCode?.ToString(CultureInfo.InvariantCulture) ?? "none"}): {Tail(scrubber?.Scrub(outcome.StderrTail) ?? outcome.StderrTail)}");
-            return new AgentPhase(shiftId, ShiftStatus.Failed, why, 0, false, null, bundle, transcript, resultBytes, timedOut, durationMs, null);
+            return new AgentPhase(shiftId, ShiftStatus.Failed, why, 0, false, null, bundle, transcript, resultBytes, timedOut, durationMs, null, null);
         }
 
         return new AgentPhase(
@@ -518,7 +528,8 @@ public sealed partial class EvalRunner(EvalContext context, TextWriter stdout, T
             resultBytes,
             timedOut,
             durationMs,
-            null);
+            null,
+            result.Model);
     }
 
     private static string Tail(string text)
@@ -817,7 +828,8 @@ public sealed partial class EvalRunner(EvalContext context, TextWriter stdout, T
         byte[]? ResultJson,
         bool TimedOut,
         long DurationMs,
-        string? PromptHash);
+        string? PromptHash,
+        string? Model);
 
     private sealed record JudgeRun(JudgeReport? Report, byte[]? RawJson, string Status, string? Problem, long DurationMs);
 }

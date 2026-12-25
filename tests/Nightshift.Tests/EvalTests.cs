@@ -456,6 +456,23 @@ public sealed class EvalRunnerTests : IDisposable
             timeout: 10m
         """;
 
+    private const string ClaudeWithAModel = """
+
+          claude:
+            agent: claude-code
+            auth: subscription
+            model: claude-test-9
+            credentials: [CLAUDE_CODE_OAUTH_TOKEN]
+            image: nightshift-workbench@sha256:<not built yet>
+            memory: 1GiB
+            cpus: 1
+            pids: 256
+            workspace: 256MiB
+            timeout: 10m
+        credentials:
+          CLAUDE_CODE_OAUTH_TOKEN: env:CLAUDE_CODE_OAUTH_TOKEN
+        """;
+
     private readonly string _root = Path.Combine(Path.GetTempPath(), "nightshift-evalrun-" + Guid.NewGuid().ToString("N")[..10]);
 
     public void Dispose() => RunLocalCommand.DeleteDirectory(_root);
@@ -525,6 +542,29 @@ public sealed class EvalRunnerTests : IDisposable
         }
 
         Assert.StartsWith("# Eval slugify-edges: SOLVED", File.ReadAllText(Path.Combine(Out, "report.md")), StringComparison.Ordinal);
+    }
+
+    [HostEvalFact]
+    public async Task HostModeUsesTheClaudeWorkbenchsModelAndTheReportNamesTheOneThatRan()
+    {
+        var fixtures = Path.Combine("agent-host", "test", "fixtures");
+        Directory.CreateDirectory(Path.Combine(_root, fixtures));
+        File.Copy(Path.Combine(RepoPaths.Root(), fixtures, "fake-claude.mjs"), Path.Combine(_root, fixtures, "fake-claude.mjs"));
+        await File.WriteAllTextAsync(Path.Combine(_root, "nightshift.yml"), PlaceholderConfig + ClaudeWithAModel);
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+
+        var code = await EvalCommand.RunAsync(
+            RunArgs("--cases", EvalFiles.CasesDirectory()),
+            stdout,
+            stderr,
+            CancellationToken.None,
+            new EvalContext(() => Judge(), Root: _root));
+
+        // The fake CLI, like the real one, reports the model it runs in its first event.
+        Assert.True(code == 0, stderr.ToString());
+        Assert.Equal("claude-test-9", ReadReport().GetProperty("versions").GetProperty("model").GetString());
+        Assert.Contains("| model | claude-test-9 |", stdout.ToString(), StringComparison.Ordinal);
     }
 
     [HostEvalFact]

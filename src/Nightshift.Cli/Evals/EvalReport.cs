@@ -33,8 +33,9 @@ public sealed record AgentReport(
     bool TimedOut,
     long DurationMs);
 
-/// <summary>Everything needed to compare two runs of a case: what was run, and with which prompt, image and CLI.</summary>
-public sealed record EvalVersions(string? CliVersion, string? Image, string? PromptHash, string Mode, string Agent);
+/// <summary>Everything needed to compare two runs of a case: what was run, and with which prompt, image, CLI and model.</summary>
+/// <param name="Model">The model the agent CLI said it ran, from <c>result.json</c>: a claim, like everything in that file.</param>
+public sealed record EvalVersions(string? CliVersion, string? Model, string? Image, string? PromptHash, string Mode, string Agent);
 
 /// <summary>The score. <see cref="Solved"/> is decided by the runner from what the judge measured, never copied from the agent.</summary>
 public sealed record EvalScore(
@@ -143,6 +144,7 @@ public sealed record EvalReport(
         text.AppendLine(CultureInfo.InvariantCulture, $"| base | `{BaseSha}` |");
         text.AppendLine(CultureInfo.InvariantCulture, $"| head | {(HeadSha is null ? "none" : $"`{HeadSha}`")} |");
         text.AppendLine(CultureInfo.InvariantCulture, $"| CLI version | {Versions.CliVersion ?? "unknown"} |");
+        text.AppendLine(CultureInfo.InvariantCulture, $"| model | {Versions.Model ?? "unknown"} |");
         text.AppendLine(CultureInfo.InvariantCulture, $"| image | {Versions.Image ?? "none (host mode)"} |");
         text.AppendLine(CultureInfo.InvariantCulture, $"| prompt hash | {Versions.PromptHash ?? "unknown"} |");
 

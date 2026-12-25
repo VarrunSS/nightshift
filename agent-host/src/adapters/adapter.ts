@@ -30,6 +30,8 @@ export interface AgentOutcome {
   summary?: string | undefined;
   /** The adapter's session id, for `resumeSessionId` on the next call. */
   sessionId?: string | undefined;
+  /** The model the agent said it ran. Untrusted text. */
+  model?: string | undefined;
   rateLimited: boolean;
   /** ISO 8601, when the agent said when the limit resets. */
   rateLimitResetsAt?: string | undefined;
