@@ -101,6 +101,13 @@ public class RepoContractTests
         Assert.False(string.IsNullOrEmpty(caseName));
     }
 
+    /// <summary>YamlDotNet before 18.1.2 overflowed the stack on this, which no catch can stop: the whole process died (CVE-2026-142212).</summary>
+    [Fact]
+    public void AKeyThatContainsItselfIsRefusedAndDoesNotCrashTheProcess()
+    {
+        Assert.Throws<RepoContractException>(() => RepoContract.Parse("? &a [*a]\n: 1\n" + Minimal));
+    }
+
     [Fact]
     public void AContractOverSixtyFourKibIsRefused()
     {

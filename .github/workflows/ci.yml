@@ -24,6 +24,9 @@ jobs:
         with:
           global-json-file: global.json
 
+      # On its own, because `dotnet format` hides why a restore failed (a vulnerable package, for one).
+      - run: dotnet restore Nightshift.slnx
+
       - run: dotnet format Nightshift.slnx --verify-no-changes
 
       - run: dotnet build Nightshift.slnx
