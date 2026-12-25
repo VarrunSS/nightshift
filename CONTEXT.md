@@ -85,6 +85,7 @@ _Avoid_: "driver", "plugin"
 
 **Rehearsal**:
 A push to a local bare repo inside the workbench, so the target repo's own pre-push hooks run.
+In a repo with no pre-push hook, the contract's `check` command runs instead.
 A failure goes back to the agent as feedback, up to three times. Nothing leaves the workbench.
 _Avoid_: "dry run", "CI" (the rehearsal runs the repo's hooks, not its CI)
 

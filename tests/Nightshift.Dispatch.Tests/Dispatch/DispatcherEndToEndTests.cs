@@ -64,7 +64,7 @@ public sealed class DispatcherEndToEndTests(PostgresFixture postgres)
         Assert.Contains("[redacted]", transcript, StringComparison.Ordinal);
 
         var kinds = await world.EventKindsAsync(id);
-        Assert.Equal(["claimed", "ready", "cloned", "sandbox_started", "sandbox_finished", "transcript_stored", "gating", "published", "succeeded"], kinds);
+        Assert.Equal(["claimed", "ready", "cloned", "sandbox_started", "sandbox_finished", "transcript_stored", "patch_stored", "gating", "published", "succeeded"], kinds);
     }
 
     [DockerGitFact]
@@ -198,6 +198,41 @@ public sealed class DispatcherEndToEndTests(PostgresFixture postgres)
         Assert.Equal(ShiftState.Failed, shift.State);
         Assert.Contains("setup failed", shift.Reason, StringComparison.Ordinal);
         Assert.DoesNotContain(DispatchWorld.OAuthToken, shift.Reason, StringComparison.Ordinal);
+    }
+
+    [DockerGitFact]
+    public async Task AFailedShiftKeepsItsPatchAsAScrubbedFile()
+    {
+        await using var world = await DispatchWorld.CreateAsync(postgres);
+        world.Sandbox.OnRun = (request, _) =>
+        {
+            var files = DispatchWorld.ResultOnly(request, ShiftStatus.Failed, "rehearsal failed").Files.ToDictionary(f => f.Key, f => f.Value);
+            files[SandboxFiles.ChangesPatch] = Encoding.UTF8.GetBytes($"+unfinished work, {DispatchWorld.OAuthToken}\n");
+            return Task.FromResult(SandboxOutcome.Exited(1, files));
+        };
+        var id = await world.EnqueueAsync();
+        await world.Service.StartAsync(CancellationToken.None);
+
+        var shift = await world.WaitFinalAsync(id);
+
+        Assert.Equal(ShiftState.Failed, shift.State);
+        var patch = await File.ReadAllTextAsync(Path.Combine(world.DataDir, "patches", $"{shift.ShiftId}-attempt1.patch"));
+        Assert.Equal("+unfinished work, [redacted]\n", patch);
+        Assert.Contains("patch_stored", await world.EventKindsAsync(id));
+    }
+
+    [DockerGitFact]
+    public async Task APatchTooLargeToKeepIsSaidSoOnTheTimeline()
+    {
+        await using var world = await DispatchWorld.CreateAsync(postgres);
+        world.Sandbox.OnRun = (request, _) => Task.FromResult(
+            DispatchWorld.ResultOnly(request, ShiftStatus.Failed, "rehearsal failed") with { Truncated = [SandboxFiles.ChangesPatch] });
+        var id = await world.EnqueueAsync();
+        await world.Service.StartAsync(CancellationToken.None);
+
+        await world.WaitFinalAsync(id);
+
+        Assert.Contains("patch_too_large", await world.EventKindsAsync(id));
     }
 
     [DockerGitFact]

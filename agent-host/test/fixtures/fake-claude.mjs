@@ -1,6 +1,6 @@
 // A stand-in for the `claude` CLI, driven by environment variables. It never talks to a network.
 //
-//   FAKE_MODE   edit | noop | error | iserror | ratelimit | fix-on-feedback | leak | apply-patch
+//   FAKE_MODE   edit | noop | error | iserror | ratelimit | fix-on-feedback | leak | commit-on-feedback | hang | apply-patch
 //   FAKE_PATCH  apply-patch: the patch to apply (git apply --index) and commit, as an agent that solved the issue would
 //   FAKE_WRITES apply-patch: a JSON object of {path: content} written and committed with the patch (an agent that tampers)
 //   FAKE_EXTRA_COMMITS  apply-patch: that many extra empty commits after the first (an agent that over-commits)
@@ -79,6 +79,20 @@ switch (mode) {
   case "leak":
     writeFileSync("uncommitted.txt", "left in the working tree\n");
     result("Left a file uncommitted");
+    break;
+  case "commit-on-feedback":
+    if (argv.includes("--resume")) {
+      git("commit", "-q", "-m", "fix: commit what was left");
+      result("Committed it");
+    } else {
+      writeFileSync("uncommitted.txt", "left in the working tree\n");
+      result("Left a file uncommitted");
+    }
+    break;
+  case "hang":
+    commitFile("agent-change.txt", "committed before the hang\n", "Add agent change");
+    writeFileSync("uncommitted.txt", "not committed before the hang\n");
+    setTimeout(() => {}, 120_000);
     break;
   case "noop":
     result("Nothing to do");

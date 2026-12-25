@@ -325,7 +325,7 @@ Git skips a `pre-push` hook that is not executable (no exec bit, or a `noexec` m
 - Which hooks does Nightshift run?
 **Answer:**
 <!-- answer -->
-The agent never pushes. When it finishes, the agent host pushes to a throwaway local bare repo inside the workbench, so the target repo's own `pre-push` hook (lint, tests) runs exactly as it would for a person. A failure is fed back to the agent as text, up to three times; a hook that still fails ends the shift as `failed`. Nothing leaves the workbench. The rehearsal runs the repo's hooks, not its CI, and it is not the final check: the Gatekeeper does not run the repo's hooks at all.
+The agent never pushes. When it finishes, the agent host pushes to a throwaway local bare repo inside the workbench, so the target repo's own `pre-push` hook (lint, tests) runs exactly as it would for a person. In a repo with no `pre-push` hook, the contract's `check` command runs instead. A failure is fed back to the agent as text, up to three times; a hook or check that still fails ends the shift as `failed`. Nothing leaves the workbench. The rehearsal runs the repo's hooks or its `check`, not its CI, and it is not the final check: the Gatekeeper does not run the repo's hooks at all.
 <!-- /answer -->
 **Sources:**
 - docs/design.md#the-rehearsal

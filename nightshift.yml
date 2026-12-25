@@ -91,7 +91,8 @@ workbenches:
     cpus: 2
     pids: 512
     workspace: 1GiB
-    # A shift that has not finished by then is killed and recorded as failed.
+    # A shift that has not finished by then is killed and recorded as failed. The agent host is told the
+    # limit and stops a minute earlier, so the work so far is saved.
     timeout: 20m
     # The agent has to reach the model API and the package registries its repo needs, so egress
     # is open. This is a known and accepted gap: a compromised agent can send the model token

@@ -289,6 +289,7 @@ public sealed partial class ShiftProcessor
         }
 
         await StoreTranscriptAsync(shift, outcome, scrubber);
+        await StorePatchAsync(shift, outcome, scrubber);
 
         if (outcome.Cancelled || state.CancelRequested)
         {
@@ -483,6 +484,31 @@ public sealed partial class ShiftProcessor
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             LogTranscriptFailed(shift.ShiftId, e.GetType().Name);
+        }
+    }
+
+    /// <summary>Kept whatever the outcome: a shift can still fail, or be refused by the Gatekeeper, after this.</summary>
+    private async Task StorePatchAsync(Shift shift, SandboxOutcome outcome, SecretScrubber scrubber)
+    {
+        if (outcome.Truncated.Contains(SandboxFiles.ChangesPatch))
+        {
+            await EventAsync(shift, "patch_too_large", new { limit_bytes = SandboxFiles.ChangesPatchMax });
+            return;
+        }
+
+        if (!outcome.Files.TryGetValue(SandboxFiles.ChangesPatch, out var patch))
+        {
+            return;
+        }
+
+        try
+        {
+            var path = await PatchStore.SaveAsync(_options.DataDir, shift.ShiftId, shift.Attempt, patch, scrubber);
+            await EventAsync(shift, "patch_stored", new { path, bytes = patch.Length });
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            LogPatchFailed(shift.ShiftId, e.GetType().Name);
         }
     }
 
@@ -714,4 +740,7 @@ public sealed partial class ShiftProcessor
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Shift {ShiftId}: the transcript could not be stored ({Error})")]
     private partial void LogTranscriptFailed(string shiftId, string error);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Shift {ShiftId}: the patch could not be stored ({Error})")]
+    private partial void LogPatchFailed(string shiftId, string error);
 }

@@ -315,6 +315,7 @@ public sealed class HardeningPolicyTests
                     "NIGHTSHIFT_OUTPUT=/out",
                     "NIGHTSHIFT_WORKDIR=/workspace/repo",
                     "HOME=/workspace/home",
+                    "NIGHTSHIFT_TIME_LIMIT_MS=60000",
                     "CLAUDE_CODE_OAUTH_TOKEN=fake-oauth-value",
                 ],
                 create.Env);

@@ -158,8 +158,9 @@ max_commits: 5                 # optional: most commits the agent may make
   over 64 KiB and any other violation are refused, and every problem is reported at once. A missing
   or malformed file makes Nightshift refuse the shift and say why.
 - The repo's own git hooks are the gate: `setup` installs them, and the rehearsal runs the
-  pre-push hook. `check` is a fast loop the agent may run between commits. Nightshift never treats
-  it as the gate.
+  pre-push hook. `check` is a fast loop the agent may run between commits. It becomes the gate only
+  when the repo has no pre-push hook: the rehearsal then runs `check` instead, so make it a command
+  that fails when the work is not good enough.
 - `protected` extends a default list of paths the agent may not change: CI config, lint and
   format config, hook directories, agent and secret-scanner config (`.claude/`, `.mcp.json`,
   `.gitleaks.toml`), `.gitmodules`, `.gitattributes`, CODEOWNERS and `.nightshift.yml`. The full

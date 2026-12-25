@@ -111,6 +111,16 @@ describe("buildFeedbackPrompt", () => {
     expect(prompt).toContain("attempt 1 of 3");
   });
 
+  it.each([
+    ["pre-push", /pre-push hooks/],
+    ["check", /check command/],
+    ["commit", /commit hooks/],
+  ] as const)("says what failed: %s", (source, words) => {
+    const prompt = buildFeedbackPrompt(INPUT, "it failed", 1, 3, source);
+    expect(prompt).toMatch(words);
+    expect(prompt).toContain("it failed");
+  });
+
   it("keeps only the tail of very long output", () => {
     const prompt = buildFeedbackPrompt(INPUT, `${"x".repeat(20_000)}THE-END`, 1, 3);
     expect(prompt).toContain("THE-END");

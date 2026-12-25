@@ -35,8 +35,11 @@ public static class WorkbenchContainer
 
     public static string RepoPath => HardeningPolicy.InputMount + "/" + RepoDirectoryName;
 
-    /// <summary>The environment the agent host reads, plus the credentials of this workbench and nothing else.</summary>
-    public static IReadOnlyList<string> Environment(IReadOnlyDictionary<string, string> credentials)
+    /// <summary>
+    /// The environment the agent host reads, plus the credentials of this workbench and nothing else. The agent host gets the
+    /// time limit so it can stop and write its output before the container is killed.
+    /// </summary>
+    public static IReadOnlyList<string> Environment(IReadOnlyDictionary<string, string> credentials, TimeSpan timeout)
     {
         var env = new List<string>
         {
@@ -45,6 +48,7 @@ public static class WorkbenchContainer
             "NIGHTSHIFT_OUTPUT=" + HardeningPolicy.OutputMount,
             "NIGHTSHIFT_WORKDIR=" + HardeningPolicy.WorkspaceMount + "/repo",
             "HOME=" + HardeningPolicy.WorkspaceMount + "/home",
+            "NIGHTSHIFT_TIME_LIMIT_MS=" + ((long)timeout.TotalMilliseconds).ToString(CultureInfo.InvariantCulture),
         };
         env.AddRange(credentials.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => $"{c.Key}={c.Value}"));
         return env;
@@ -71,7 +75,7 @@ public static class WorkbenchContainer
             Name = names.Container,
             Image = profile.Image,
             User = user,
-            Env = [.. Environment(request.Env)],
+            Env = [.. Environment(request.Env, request.Timeout)],
             Cmd = profile.Command is { Count: > 0 } ? [.. profile.Command] : null,
             Labels = Labels(request.ShiftId, request.Attempt, profile.Name),
             AttachStdin = false,
