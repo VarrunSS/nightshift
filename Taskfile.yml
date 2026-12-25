@@ -1,8 +1,14 @@
 # Nightshift's single entry point: https://taskfile.dev
 # Run it as `npx task <name>` (the version is pinned in the root package.json). `npx task`
 # alone lists the tasks. Commands avoid shell-specific syntax so they run the same from Git
-# Bash and PowerShell on Windows; the shell scripts are called through `bash`.
+# Bash, PowerShell and cmd on Windows; the shell scripts are called through `{{.BASH}}`.
 version: "3"
+
+vars:
+  # Never plain `bash`: in PowerShell and cmd that is usually WSL's, which sees neither Docker nor this
+  # machine's tools. Git for Windows brings its own, found from where git is. Elsewhere it is just `bash`.
+  BASH:
+    sh: b="$(git --exec-path)/../../../bin/bash.exe"; if [ -f "$b" ]; then echo "$b"; else echo bash; fi
 
 # The gitignored .env holds the stack's secrets. It is loaded only by the tasks that need it (db-up here,
 # and the stack tasks through `docker compose --env-file`), never globally: a global load would hand
@@ -46,7 +52,7 @@ tasks:
     desc: Check this machine can build and test Nightshift (changes nothing)
     silent: true
     cmds:
-      - bash scripts/doctor.sh
+      - '"{{.BASH}}" scripts/doctor.sh'
 
   build:
     desc: Build the .NET solution, the agent host (run-local needs its dist/) and the dashboard
@@ -76,7 +82,7 @@ tasks:
     desc: "Prove every eval case is sound with no agent: the base fails the held-out tests, the reference solution passes them (needs Docker; builds the workbench image)"
     vars:
       IMAGE:
-        sh: bash images/workbench/build.sh
+        sh: '"{{.BASH}}" images/workbench/build.sh'
     cmds:
       - dotnet build Nightshift.slnx
       - dotnet run --no-build --project src/Nightshift.Cli -- eval check --all --image {{.IMAGE}}
@@ -85,7 +91,7 @@ tasks:
     desc: "Run an eval case: npx task eval-run -- <case-id> --agent fake [--mode sandbox]. The real Claude is run from a plain terminal (see the message below)"
     vars:
       IMAGE:
-        sh: bash images/workbench/build.sh
+        sh: '"{{.BASH}}" images/workbench/build.sh'
     cmds:
       - dotnet build Nightshift.slnx
       - cmd: echo "To run the real Claude, use a plain terminal (not one inside Claude Code, whose ANTHROPIC_BASE_URL the agent host refuses) with your own claude login:"

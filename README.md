@@ -62,7 +62,8 @@ npx task lint       # dotnet format check and the agent host typecheck
 npx task build      # build the solution, the agent host and the dashboard
 ```
 
-On Windows, use Git Bash, or call `npx.cmd task <name>` from PowerShell.
+On Windows, use Git Bash, or call `npx.cmd task <name>` from PowerShell. The tasks run their shell
+scripts with Git's own bash, so WSL's `bash` on the PATH does not get in the way.
 
 New here? With Claude Code, run `/project-tour` in this repo for a guided tour. Without it, read
 [docs/project-tour](docs/project-tour/README.md).
