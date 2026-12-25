@@ -14,7 +14,9 @@ tag="${1:-nightshift-workbench:local}"
 
 cd "$root"
 npm --prefix agent-host run build >&2
-docker build -f images/workbench/Dockerfile -t "$tag" . >&2
+# No provenance record: it holds the build time, so the id would change on every build, even a fully cached one, and the
+# id already pinned in nightshift.yml would stop existing.
+docker build --provenance=false -f images/workbench/Dockerfile -t "$tag" . >&2
 
 id="$(docker image inspect --format '{{.Id}}' "$tag")"
 case "$id" in
