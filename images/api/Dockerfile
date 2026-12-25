@@ -38,7 +38,9 @@ COPY --from=dashboard /dashboard/dist/dashboard/browser /app/dashboard
 # Api__DashboardPort and Api__WebhookPort (8080 and 8081 by default) and Api__BindAddress; compose sets
 # the bind address to 0.0.0.0 inside the container and publishes each port on the host's loopback only.
 # The aspnet image's own ASPNETCORE_HTTP_PORTS is emptied so only the Api's two listeners exist.
+# Without Api__DashboardDir the Api serves no pages; it must name the folder copied from the dashboard stage above.
 ENV ASPNETCORE_HTTP_PORTS= \
+    Api__DashboardDir=/app/dashboard \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_NOLOGO=1 \
     HOME=/tmp

@@ -67,6 +67,16 @@ public sealed partial class ImageFileTests
         Assert.DoesNotMatch(DockerCliInstall(), finalStage);
     }
 
+    /// <summary>Without the setting the Api starts healthy but answers 404 for every page, although the image holds them.</summary>
+    [Fact]
+    public void TheApiIsToldWhichFolderItsDashboardWasCopiedTo()
+    {
+        var copy = Assert.Single(Code("api"), l => l.StartsWith("COPY --from=dashboard ", StringComparison.Ordinal));
+        var folder = copy.Split(' ', StringSplitOptions.RemoveEmptyEntries)[^1];
+
+        Assert.Contains(Code("api"), l => l.TrimEnd('\\').Trim().EndsWith($"Api__DashboardDir={folder}", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void OnlyTheGatekeeperCarriesGitleaksAndItIsPinnedByVersionAndChecksum()
     {
