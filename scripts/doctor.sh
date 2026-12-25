@@ -91,9 +91,9 @@ check_docker() {
 check_compose() {
   local v
   if ! has docker; then
-    warn "docker compose: docker is not installed (needed by `task stack-up` and `task stack-check`; install Docker Desktop)"
+    warn "docker compose: docker is not installed (needed by \`task stack-up\` and \`task stack-check\`; install Docker Desktop)"
   elif ! v="$(limited docker compose version --short 2>/dev/null)"; then
-    warn "docker compose: plugin not available (needed by `task stack-up` and `task stack-check`; update Docker Desktop or install the compose plugin)"
+    warn "docker compose: plugin not available (needed by \`task stack-up\` and \`task stack-check\`; update Docker Desktop or install the compose plugin)"
   else
     ok "docker compose: $v"
   fi
