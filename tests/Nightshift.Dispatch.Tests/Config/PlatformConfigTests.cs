@@ -88,8 +88,7 @@ public sealed class PlatformConfigTests
         var config = PlatformConfig.Load(path);
 
         Assert.Equal(2, config.Limits.Global);
-        Assert.False(config.Workbenches["claude"].Usable); // the image is still a placeholder until slice 4
-        Assert.Contains("placeholder", config.Workbenches["claude"].UnusableReason, StringComparison.Ordinal);
+        Assert.Contains("claude", config.Workbenches); // usable or not: an owner pins their own local image here
         Assert.True(config.Workbenches["smoke"].Usable);
         Assert.Empty(config.Poller.Repos);
     }
@@ -251,7 +250,7 @@ public sealed class PlatformConfigTests
 
         var placeholder = PlatformConfig.Parse(Replace($"nightshift-workbench@{Digest}", "nightshift-workbench@sha256:<pin after slice 4>"));
         Assert.False(placeholder.Workbenches["claude"].Usable);
-        Assert.NotNull(placeholder.Workbenches["claude"].UnusableReason);
+        Assert.Contains("placeholder", placeholder.Workbenches["claude"].UnusableReason, StringComparison.Ordinal);
     }
 
     [Fact]
