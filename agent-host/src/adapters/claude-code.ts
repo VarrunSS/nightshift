@@ -158,7 +158,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
       cwd: request.workdir,
       env: request.env,
       input: request.prompt,
-      timeoutMs: this.options.timeoutMs ?? 60 * 60 * 1000,
+      timeoutMs: request.timeoutMs ?? this.options.timeoutMs ?? 60 * 60 * 1000,
       captureLimit: 16 * 1024,
       onStdout: (chunk) => splitter.push(chunk),
     });

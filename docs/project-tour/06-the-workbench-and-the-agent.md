@@ -28,9 +28,11 @@ About 20 minutes. Harness deep dive.
   (`docs/design.md#credentials`).
 - **The guard hook** blocks habits such as `--no-verify`. It is a guard against habit and prompt injection,
   not a boundary (`docs/design.md#the-guard-hook`).
-- **The rehearsal** pushes to a throwaway local bare repo so the repo's own pre-push hook runs. A failure
-  goes back to the agent, up to three times. A hook git cannot execute fails closed
-  (`docs/design.md#the-rehearsal`).
+- **The rehearsal** pushes to a throwaway local bare repo so the repo's own pre-push hook runs. A repo with
+  no such hook has its `check` command run instead. A failure goes back to the agent, up to three times. A
+  hook git cannot execute fails closed (`docs/design.md#the-rehearsal`).
+- **The time limit** is passed to the agent host, which stops a minute before the workbench is killed and
+  saves the work so far (`docs/design.md#what-runs-today-host-mode-slice-1`).
 - **Host mode and sandbox mode** differ in where the agent runs and which credential it holds. The agent host
   is the same in both (`docs/adr/0005-host-mode-and-sandbox-mode.md#decision`).
 

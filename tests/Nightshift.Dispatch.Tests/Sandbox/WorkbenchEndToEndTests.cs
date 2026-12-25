@@ -107,6 +107,34 @@ public sealed class WorkbenchEndToEndTests(DockerTestHost host, WorkbenchImageFi
     }
 
     [DockerWorkbenchFact]
+    public async Task AShiftThatReachesItsTimeLimitSavesItsWorkBeforeTheKill()
+    {
+        host.TrackNetwork("nightshift-wb-e2e");
+        var shift = host.NewShift("e2e");
+        using var remote = await TestRemote.CreateAsync();
+        using var cloned = await new GitCloner(remote.BaseUrl, Path.Combine(remote.Root, "clones")).CloneAsync("owner/app", "main", CancellationToken.None);
+        var input = new ShiftInput(shift, "owner/app", "main", cloned.BaseSha, new IssueInput(1, "t", "b"), cloned.Contract.Commands, "claude-code", AuthModes.Subscription, 3);
+        var profile = new WorkbenchProfile("e2e", WorkbenchProfile.AgentClaudeCode, AuthModes.Subscription, ["CLAUDE_CODE_OAUTH_TOKEN"], images.FakeImage, null, 1L << 30, 1, 128, 256L << 20, TimeSpan.FromSeconds(20), true, null);
+
+        // The fake agent commits one file, leaves another uncommitted and then never finishes.
+        var env = new Dictionary<string, string> { ["CLAUDE_CODE_OAUTH_TOKEN"] = "fake-" + Guid.NewGuid().ToString("N"), ["FAKE_MODE"] = "hang" };
+        var request = new SandboxRequest(shift, 1, profile, JsonSerializer.SerializeToUtf8Bytes(input, ShiftJson.Options), new SandboxCheckout(cloned.Path, cloned.BaseSha), env, profile.Timeout);
+        using var sandbox = host.CreateSandbox();
+
+        var outcome = await sandbox.RunAsync(request, CancellationToken.None);
+
+        Assert.False(outcome.TimedOut, "the agent host must stop by itself before the sandbox kills it");
+        Assert.Equal(1, outcome.ExitCode);
+        var result = JsonSerializer.Deserialize<ShiftResult>(outcome.Files["result.json"], ShiftJson.Options)!;
+        Assert.Equal(ShiftStatus.Failed, result.Status);
+        Assert.Contains("ran out of time", result.Reason, StringComparison.Ordinal);
+        var patch = Encoding.UTF8.GetString(outcome.Files["changes.patch"]);
+        Assert.Contains("agent-change.txt", patch, StringComparison.Ordinal);
+        Assert.Contains("uncommitted.txt", patch, StringComparison.Ordinal);
+        await host.AssertCleanAsync(shift);
+    }
+
+    [DockerWorkbenchFact]
     public async Task TheAgentHostRefusesHostLoginInsideTheSandbox()
     {
         host.TrackNetwork("nightshift-wb-e2e");

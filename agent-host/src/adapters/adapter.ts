@@ -17,6 +17,8 @@ export interface AgentRunRequest {
   transcript: TranscriptWriter;
   /** Continue the agent's earlier session, when the adapter reported one and supports it. */
   resumeSessionId?: string | undefined;
+  /** Stop the agent after this long. Without it the adapter's own default applies. */
+  timeoutMs?: number | undefined;
 }
 
 export interface AgentOutcome {

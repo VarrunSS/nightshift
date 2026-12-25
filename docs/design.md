@@ -117,7 +117,8 @@ the container has stopped, so untrusted code never has a route to the holder of 
 7. **The agent host works.** It builds the prompt (rules, then the issue inside fences), runs the
    agent through its adapter, and commits what is left over.
 8. **The rehearsal runs.** The host pushes to a local bare repo so the repo's own pre-push hooks
-   run. A failure goes back to the agent, up to three times.
+   run. A repo without a pre-push hook has its `commands.check` run instead. A failure goes back to
+   the agent, up to three times.
 9. **The container stops.** `shift.bundle` and `result.json` stay in it.
 10. **The Dispatcher pulls the output.** It reads the tar from the stopped container as a stream
     (regular files only, named paths only, size caps) and removes the container.
@@ -175,16 +176,20 @@ flowchart LR
 6. **The agent runs.** The adapter starts `claude` once with the prompt on stdin (see
    [the adapter](#the-claude-code-adapter)) and streams its output to `transcript.jsonl`.
 7. **Leftovers are committed.** Anything the agent left uncommitted becomes a commit, "Apply
-   remaining agent changes", with the hooks running normally. If the branch has no commits beyond
-   the base, the shift ends as `no_changes`.
-8. **The rehearsal runs** ([below](#the-rehearsal)). A failing hook goes back to the agent, at
-   most `max_rehearsals` (3) times; still failing ends the shift as `failed`, reason
-   `rehearsal failed`.
+   remaining agent changes", with the hooks running normally. If a commit hook refuses it, the
+   hook's output goes back to the agent, which is asked to commit the changes itself. If the branch
+   has no commits beyond the base, the shift ends as `no_changes`.
+8. **The rehearsal runs** ([below](#the-rehearsal)). A failing hook, or a failing `commands.check`
+   in a repo with no pre-push hook, goes back to the agent. Refused commits and failed rehearsals
+   share one limit of `max_rehearsals` (3) rounds; still failing ends the shift as `failed`, with
+   the reason `rehearsal failed` or the commit hook's output.
 9. **Outputs are written.** `result.json` is always written, in a `finally`, defaulting to
    `failed`. If the branch has commits, `changes.patch` (`git format-patch --stdout --binary`)
    and `shift.bundle` (`git bundle create ... refs/heads/nightshift/<id> ^<base>`, one ref) are
    written, **whatever the status**: a failed shift's work is kept for you to read, and the status
-   is what gates it.
+   is what gates it. When a shift fails after the agent started, its uncommitted changes are
+   committed first ("Save unfinished agent changes", with the repo's hooks off for that one commit),
+   so they are in the patch too. A failed shift is never published.
 10. **`run-local` copies the output** to `docs/scratch/shifts/<shift-id>/` (or `--out`), prints a
     one-line summary and deletes its temp directories. Exit code 0 for `changes` and
     `no_changes`, 1 for `failed`, 2 for usage or machinery errors.
@@ -193,7 +198,14 @@ flowchart LR
 (the agent's last message, untrusted, cut to 4000 characters), `rehearsals` (`attempt` and `ok`
 per push), `rate_limited`, `rate_limit_resets_at`, `adapter`, `auth` and, only when the transcript hit
 its cap, `transcript_truncated`. `max_rehearsals` counts feedback rounds, so a shift can push up to
-four times (the first, then one after each round).
+four times (the first, then one after each round). A round spent on a refused commit counts too.
+
+**The time limit.** In a workbench the sandbox passes the profile's timeout to the agent host as
+`NIGHTSHIFT_TIME_LIMIT_MS`. The host stops itself a minute before that (a tenth of the limit when
+that is shorter): setup, each agent call, commits and rehearsals get at most the time that is left. When
+it runs out the shift ends as `failed` with the reason "the shift ran out of time" and its work is
+saved as in step 9, before the container is killed. Host mode sets no overall limit. The code is
+`agent-host/src/deadline.ts`.
 
 ### The Claude Code adapter
 
@@ -220,7 +232,7 @@ claude -p --output-format stream-json --verbose --setting-sources user --strict-
   is dropped, and the transcript stops at 50 MiB with a marker line. The last `result` event gives
   the summary and the error flag. A rejected `rate_limit_event`, or a usage-limit message in an
   error result, sets `rate_limited` and the reset time when one is given. The agent has one hour
-  per call (`NIGHTSHIFT_AGENT_TIMEOUT_MS`).
+  per call (`NIGHTSHIFT_AGENT_TIMEOUT_MS`), or what is left of the shift's time limit if that is less.
 - Tests and the seam: `NIGHTSHIFT_CLAUDE_BIN` can be `node` and `NIGHTSHIFT_CLAUDE_ARGS_PREFIX` a
   fake script, which is how the tests run without the real CLI.
 
@@ -393,7 +405,11 @@ ignored once the shift is gating, so it cannot interrupt a publish. A shift whos
 gating is not rerun: the reaper asks the Gatekeeper `GET /v1/verdict/{shift_id}/{attempt}` and settles
 it from the stored verdict. Transcripts are stored scrubbed under
 `Dispatcher:DataDir/transcripts/` (default `%LOCALAPPDATA%/nightshift`), with an event recording the
-path. Every step appends an event to the shift's timeline.
+path. Each attempt's `changes.patch` is stored scrubbed too, as
+`Dispatcher:DataDir/patches/<shift>-attempt<n>.patch` with a `patch_stored` event, whatever the outcome,
+so the work of a shift that failed or was refused can still be read and applied by hand. A patch over
+the 10 MiB cap is not kept, and a `patch_too_large` event says so. Nothing deletes old transcripts or
+patches yet. Every step appends an event to the shift's timeline.
 
 **Queueing by hand.** `npx task db-up` starts Postgres on `127.0.0.1:5433` (pinned digest, password
 from `.env`). `nightshift enqueue --repo owner/name --issue N [--workbench claude] [--base main]`
@@ -682,6 +698,12 @@ settings; in host mode (slice 1) it is passed with `--settings`, with repo setti
 guard, not a boundary: the real check is the Gatekeeper's, which does not run the repo's hooks at
 all.
 
+**A repo with no pre-push hook.** Such a push would pass with nothing having looked at the work, so the
+rehearsal then runs the contract's `commands.check` (`bash -c`, in the checkout, with the same stripped
+environment and time limit). A failure is a failed rehearsal like any other. The hook is looked for where
+git looks, so `core.hooksPath` counts, and husky 9's own stub in `.husky/_` does not count unless
+`.husky/pre-push` exists. When there is a pre-push hook it alone decides, and `check` is not run.
+
 **A hook git cannot run.** Git skips a `pre-push` hook that is not executable (no exec bit, or a
 `noexec` mount) and still exits 0, so a push could pass while no check ever looked at the work. The
 rehearsal therefore pushes with `-c advice.ignoredHook=true`, which makes git print "hook was ignored
@@ -841,8 +863,9 @@ The steps:
    20001:20001 and is not group- or world-writable.
 3. Create and start the workbench, with the input volume read-only at `/etc/nightshift` and the output
    volume at `/out`. The environment is `NIGHTSHIFT_MODE=sandbox`, `NIGHTSHIFT_INPUT`,
-   `NIGHTSHIFT_OUTPUT`, `NIGHTSHIFT_WORKDIR`, `HOME`, and that workbench's resolved credentials,
-   nothing else. The Dispatcher's own environment (the read token, the gate key) is never passed on.
+   `NIGHTSHIFT_OUTPUT`, `NIGHTSHIFT_WORKDIR`, `HOME`, `NIGHTSHIFT_TIME_LIMIT_MS` (the profile
+   timeout, so the agent host can save its work before step 4's kill), and that workbench's resolved
+   credentials, nothing else. The Dispatcher's own environment (the read token, the gate key) is never passed on.
 4. Wait up to the profile timeout (then kill: `TimedOut`), or until cancelled; read the exit code and
    whether it was OOM-killed.
 5. Read `/out` back through the archive API into `OutputArchiveReader` (which refuses an archive that
