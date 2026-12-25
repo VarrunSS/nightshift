@@ -11,9 +11,20 @@ public sealed partial class RepoScriptsTests
     public void TheTaskfileNeverCallsWhicheverBashIsFirstOnThePath() =>
         Assert.DoesNotContain(CodeLines("Taskfile.yml"), l => BareBash().IsMatch(l));
 
+    /// <summary>A backtick in a double-quoted message runs what it quotes: <c>doctor</c> once started the whole stack this way.</summary>
+    [Theory]
+    [InlineData("scripts/doctor.sh")]
+    [InlineData("scripts/check-commit-msg.sh")]
+    [InlineData("images/workbench/build.sh")]
+    public void AScriptHoldsNoUnescapedBacktick(string path) =>
+        Assert.DoesNotContain(CodeLines(path), l => UnescapedBacktick().IsMatch(l));
+
     private static IEnumerable<string> CodeLines(string path) =>
         File.ReadLines(Path.Combine(RepoPaths.Root(), path)).Where(l => !l.TrimStart().StartsWith('#'));
 
     [GeneratedRegex(@"\bbash\s+\S+\.sh\b")]
     private static partial Regex BareBash();
+
+    [GeneratedRegex(@"(?<!\\)`")]
+    private static partial Regex UnescapedBacktick();
 }
