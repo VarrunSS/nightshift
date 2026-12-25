@@ -1266,7 +1266,8 @@ are in build order; the slices are in the [v0 plan](superpowers/plans/2026-12-04
   through it). The OOM test depends on Docker Desktop's VM enforcing the limit. The model was never
   called: the end-to-end test uses a fake agent in a test-only image layer, so the real `claude` CLI
   inside the real image is unchecked, and so is the managed-settings guard hook inside the container.
-  `images/workbench/build.sh` was run once and prints a local image id, not a registry digest; the
+  `images/workbench/build.sh` prints a local image id, not a registry digest. A cached rebuild prints the
+  same id, so a pin survives it; a changed image gets a new one. The
   Docker tests build the image themselves (compiling the agent host, then `docker build`) rather than
   calling the script, because `bash` on a Windows PATH can be WSL's. Exposure results are for the
   probe image (busybox) under the real profile settings, not for the real image, which holds more
