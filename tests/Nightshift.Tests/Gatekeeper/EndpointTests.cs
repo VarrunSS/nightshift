@@ -38,7 +38,7 @@ public sealed class EndpointTests : IDisposable
             settings[name] = value;
         }
 
-        var factory = new WebApplicationFactory<GatekeeperApp>().WithWebHostBuilder(builder =>
+        var factory = new StartupOrderedFactory<GatekeeperApp>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment(development ? "Development" : "Production");
             builder.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(settings));

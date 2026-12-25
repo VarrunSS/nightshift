@@ -21,6 +21,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Nightshift.Tests\HostStartup.cs" Link="Shared\HostStartup.cs" />
+    <Compile Include="..\Nightshift.Tests\StartupOrderedFactory.cs" Link="Shared\StartupOrderedFactory.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Nightshift.Core\Nightshift.Core.csproj" />
     <ProjectReference Include="..\..\src\Nightshift.Queue\Nightshift.Queue.csproj" />
     <ProjectReference Include="..\..\src\Nightshift.Sandbox\Nightshift.Sandbox.csproj" />

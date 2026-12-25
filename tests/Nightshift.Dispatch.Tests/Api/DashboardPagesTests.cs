@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Nightshift.Api.Dashboard;
+using Nightshift.Tests;
 
 namespace Nightshift.Dispatch.Tests.Api;
 
@@ -269,24 +270,11 @@ public sealed class DashboardPagesConfigTests
         Directory.CreateDirectory(dir);
         try
         {
-            for (var attempt = 0; attempt < 5; attempt++)
-            {
-                using var world = new ApiWorld(config: new() { ["Api:DashboardDir"] = dir });
-                var failure = Record.Exception(() => world.Factory.CreateClient());
-                Assert.NotNull(failure);
-                var text = failure.ToString();
+            using var world = new ApiWorld(config: new() { ["Api:DashboardDir"] = dir });
 
-                // When startup throws, app.Run() disposes the host while WebApplicationFactory may still use it (see
-                // ApiStartupTests): only that race is retried.
-                if (text.Contains("index.html", StringComparison.Ordinal))
-                {
-                    return;
-                }
+            var failure = HostStartup.Failure(() => world.Factory.CreateClient());
 
-                Assert.Contains("ObjectDisposedException", text, StringComparison.Ordinal);
-            }
-
-            Assert.Fail("the startup error never surfaced");
+            Assert.Contains("index.html", failure, StringComparison.Ordinal);
         }
         finally
         {

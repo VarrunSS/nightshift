@@ -56,7 +56,7 @@ public sealed class StartupCheckTests : IDisposable
             settings["Gatekeeper:DataDir"] = _data;
         }
 
-        var factory = new WebApplicationFactory<GatekeeperApp>().WithWebHostBuilder(builder =>
+        var factory = new StartupOrderedFactory<GatekeeperApp>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment(development ? "Development" : "Production");
             builder.ConfigureAppConfiguration((_, c) => c.AddInMemoryCollection(settings));
