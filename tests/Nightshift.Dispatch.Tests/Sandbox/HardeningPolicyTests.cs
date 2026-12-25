@@ -333,6 +333,18 @@ public sealed class HardeningPolicyTests
     }
 
     [Fact]
+    public void TheProfilesModelReachesTheAgentHost()
+    {
+        var profile = SandboxTestSupport.Profile() with { Model = "claude-sonnet-5-5" };
+        var request = SandboxTestSupport.Request(profile);
+
+        var create = WorkbenchContainer.Create(request, WorkbenchNames.For("shift-1", 1, profile.Name));
+
+        Assert.Contains("NIGHTSHIFT_MODEL=claude-sonnet-5-5", create.Env);
+        Assert.Empty(HardeningPolicy.Validate(create));
+    }
+
+    [Fact]
     public void LimitsComeFromTheProfile()
     {
         var profile = SandboxTestSupport.Profile(memory: 3L << 30) with { Cpus = 2, Pids = 512, WorkspaceBytes = 1L << 30 };

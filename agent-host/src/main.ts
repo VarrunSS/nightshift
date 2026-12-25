@@ -42,6 +42,8 @@ export interface ShiftResult {
   rate_limit_resets_at?: string;
   adapter: string;
   auth: string;
+  /** The model the agent said it ran. */
+  model?: string;
   transcript_truncated?: boolean;
 }
 
@@ -73,6 +75,8 @@ interface Config {
   inputPath: string;
   outputDir: string;
   workdir: string;
+  /** The agent's model. Unset leaves the choice to the agent CLI. */
+  model: string | undefined;
   agentTimeoutMs: number;
   setupTimeoutMs: number;
   rehearsalTimeoutMs: number;
@@ -96,6 +100,11 @@ function readConfig(env: Env): Config {
     throw new MachineryError(`NIGHTSHIFT_MODE must be "host" or "sandbox", got "${rawMode.slice(0, 20)}"`);
   }
   const mode: Mode = rawMode;
+  // It becomes an argument of the agent CLI, so it must not be able to read as an option. Same rule as PlatformConfigParser.cs.
+  const model = env["NIGHTSHIFT_MODEL"] || undefined;
+  if (model !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,99}$/.test(model)) {
+    throw new MachineryError("NIGHTSHIFT_MODEL is not a model name or alias");
+  }
   const workdir = resolvePath(need("NIGHTSHIFT_WORKDIR"));
   if (mode === "host") {
     try {
@@ -110,6 +119,7 @@ function readConfig(env: Env): Config {
     inputPath: resolvePath(need("NIGHTSHIFT_INPUT")),
     outputDir: resolvePath(need("NIGHTSHIFT_OUTPUT")),
     workdir,
+    model,
     agentTimeoutMs: positiveInt(env["NIGHTSHIFT_AGENT_TIMEOUT_MS"], AGENT_TIMEOUT_MS),
     setupTimeoutMs: positiveInt(env["NIGHTSHIFT_SETUP_TIMEOUT_MS"], SETUP_TIMEOUT_MS),
     rehearsalTimeoutMs: positiveInt(env["NIGHTSHIFT_REHEARSAL_TIMEOUT_MS"], REHEARSAL_TIMEOUT_MS),
@@ -237,6 +247,7 @@ export async function main(env: Env = process.env, overrides: MainOverrides = {}
         throw new ShiftFailure(`could not run the agent: ${(e as Error).message}`);
       }
       sessionId = outcome.sessionId ?? sessionId;
+      if (outcome.model !== undefined) result.model = outcome.model;
       if (outcome.summary !== undefined) result.summary = outcome.summary;
       if (outcome.rateLimited) {
         result.rate_limited = true;
@@ -357,6 +368,7 @@ function createAdapter(
       scratchDir: ctx.scratch,
       guardHookPath: ctx.overrides.guardHookPath ?? defaultGuardHookPath(),
       env: ctx.env,
+      model: ctx.config.model,
       timeoutMs: ctx.config.agentTimeoutMs,
     });
   }
@@ -484,6 +496,7 @@ async function exportWork(config: Config, result: ShiftResult, branch: string, e
 function writeResult(outputDir: string, result: ShiftResult, scrub: (t: string) => string): void {
   const out: ShiftResult = { ...result };
   if (out.reason !== undefined) out.reason = scrub(out.reason);
+  if (out.model !== undefined) out.model = scrub(out.model);
   if (out.summary !== undefined) out.summary = scrub(out.summary).slice(0, SUMMARY_MAX);
   writeFileSync(join(outputDir, "result.json"), `${JSON.stringify(out, null, 2)}\n`);
 }

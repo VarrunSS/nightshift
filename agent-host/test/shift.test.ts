@@ -160,6 +160,25 @@ describe("the agent process", () => {
     expect(JSON.stringify(settings?.hooks)).toContain("/opt/nightshift/dist/guard/guard-hook.js");
   });
 
+  it("runs the model it is told to, and the result records the one the agent reported", async () => {
+    const run = await runShift({ env: { FAKE_MODE: "noop", NIGHTSHIFT_MODEL: "claude-sonnet-5-5" } });
+    const { argv } = run.invocations[0]!;
+    expect(argv[argv.indexOf("--model") + 1]).toBe("claude-sonnet-5-5");
+    expect(run.result.model).toBe("claude-sonnet-5-5");
+  });
+
+  it("leaves the model to the agent when none is set, and still records it", async () => {
+    const run = await runShift({ env: { FAKE_MODE: "noop", NIGHTSHIFT_MODEL: "" } });
+    expect(run.invocations[0]!.argv).not.toContain("--model");
+    expect(run.result.model).toBe("fake-default");
+  });
+
+  it("refuses to start with a model that would read as another option", async () => {
+    const fixture = makeFixture();
+    await expect(runShift({ fixture, env: { FAKE_MODE: "noop", NIGHTSHIFT_MODEL: "--resume" } })).rejects.toThrow(/result\.json/);
+    expect(existsSync(join(fixture.inDir, "record.jsonl"))).toBe(false);
+  });
+
   it("does not see the input or output locations", async () => {
     const run = await runShift({ env: { FAKE_MODE: "noop" } });
     const names = run.invocations[0]!.envNames;

@@ -79,8 +79,9 @@ The base commit is built by the runner with a fixed author and date; do not comm
 `solved` means the held-out command passed, the repo's own check passed, the bundle was verified and the
 commit count is within the limit. The agent's own claims (`result.json`) are recorded, never trusted. The
 report also lists the changed files, any held-out path or `.nightshift.yml` the agent touched, whether the
-agent hit a usage limit, durations, and what was run: the CLI version where known, the image reference and a
-hash of the prompt.
+agent hit a usage limit, durations, and what was run: the CLI version where known, the model the agent said it
+ran, the image reference and a hash of the prompt. Both modes run the `model` of the `claude` workbench in
+`nightshift.yml`; change it there to compare models.
 
 ## Cases
 

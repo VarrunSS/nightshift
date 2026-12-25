@@ -161,6 +161,13 @@ describe("the claude adapter", () => {
     expect(adapter.buildArgs("abc")).toEqual([...args, "--resume", "abc"]);
   });
 
+  it("names the model on every call when one is set", () => {
+    const adapter = new ClaudeCodeAdapter({ scratchDir: tempDir(), guardHookPath: "/g.js", env: {}, model: "claude-sonnet-5-5" });
+    for (const args of [adapter.buildArgs(), adapter.buildArgs("abc")]) {
+      expect(args[args.indexOf("--model") + 1]).toBe("claude-sonnet-5-5");
+    }
+  });
+
   it("parses the test seam for extra leading arguments", () => {
     expect(parseArgsPrefix(undefined)).toEqual([]);
     expect(parseArgsPrefix("/a/script.mjs")).toEqual(["/a/script.mjs"]);

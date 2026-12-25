@@ -14,7 +14,7 @@ internal static partial class PlatformConfigParser
     private static readonly string[] PollerKeys = ["cron", "repos"];
     private static readonly string[] RepoKeys = ["name", "base", "workbench", "trust"];
     private static readonly string[] WorkbenchKeys =
-        ["agent", "auth", "credentials", "image", "command", "memory", "cpus", "pids", "workspace", "timeout", "internal", "network"];
+        ["agent", "auth", "model", "credentials", "image", "command", "memory", "cpus", "pids", "workspace", "timeout", "internal", "network"];
 
     public static PlatformConfig Parse(string yaml)
     {
@@ -405,6 +405,7 @@ internal static partial class PlatformConfigParser
         var before = problems.Count;
         string? agent = null;
         string? auth = null;
+        string? model = null;
         var creds = new List<string>();
         string? image = null;
         List<string>? command = null;
@@ -441,6 +442,18 @@ internal static partial class PlatformConfigParser
                     else
                     {
                         problems.Add($"{where}.auth must be subscription or api-key");
+                    }
+
+                    break;
+                case "model":
+                    // It becomes a command-line argument of the agent CLI, so it must not be able to read as an option.
+                    if (TryString(valueNode, out var mo) && ModelName().IsMatch(mo))
+                    {
+                        model = mo;
+                    }
+                    else
+                    {
+                        problems.Add($"{where}.model must be a model name or alias, like claude-sonnet-5-5 or opus (or left out: the agent CLI then uses its own default)");
                     }
 
                     break;
@@ -566,6 +579,10 @@ internal static partial class PlatformConfigParser
         }
 
         ValidateAuth(where, agent, auth, creds, problems);
+        if (agent == WorkbenchProfile.AgentNone && model is not null)
+        {
+            problems.Add($"{where}.model does not apply to agent: none");
+        }
 
         if (noNetwork)
         {
@@ -592,7 +609,7 @@ internal static partial class PlatformConfigParser
             return null;
         }
 
-        return new WorkbenchProfile(name, agent, auth, creds, image, command, memory, cpus, pids, workspace, timeout, isInternal, unusable, noNetwork);
+        return new WorkbenchProfile(name, agent, auth, creds, image, command, memory, cpus, pids, workspace, timeout, isInternal, unusable, noNetwork, model);
     }
 
     private static void ValidateAuth(string where, string? agent, string? auth, List<string> creds, List<string> problems)
@@ -770,6 +787,9 @@ internal static partial class PlatformConfigParser
 
     [GeneratedRegex("^[A-Z][A-Z0-9_]{0,63}\\z")]
     private static partial Regex CredentialName();
+
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,99}\z")]
+    private static partial Regex ModelName();
 
     [GeneratedRegex("^[a-z][a-z0-9-]{0,31}\\z")]
     private static partial Regex WorkbenchName();

@@ -196,9 +196,10 @@ flowchart LR
 
 `result.json` holds `shift_id`, `status`, `reason`, `base_sha`, `head_sha`, `commits`, `summary`
 (the agent's last message, untrusted, cut to 4000 characters), `rehearsals` (`attempt` and `ok`
-per push), `rate_limited`, `rate_limit_resets_at`, `adapter`, `auth` and, only when the transcript hit
-its cap, `transcript_truncated`. `max_rehearsals` counts feedback rounds, so a shift can push up to
-four times (the first, then one after each round). A round spent on a refused commit counts too.
+per push), `rate_limited`, `rate_limit_resets_at`, `adapter`, `auth`, `model` (the one the agent
+said it ran, once it has started) and, only when the transcript hit its cap, `transcript_truncated`.
+`max_rehearsals` counts feedback rounds, so a shift can push up to four times (the first,
+then one after each round). A round spent on a refused commit counts too.
 
 **The time limit.** In a workbench the sandbox passes the profile's timeout to the agent host as
 `NIGHTSHIFT_TIME_LIMIT_MS`. The host stops itself a minute before that (a tenth of the limit when
@@ -216,7 +217,7 @@ a shell) and runs, in the clone, with the prompt on stdin:
 
 ```
 claude -p --output-format stream-json --verbose --setting-sources user --strict-mcp-config
-       --settings <session-settings.json> --permission-mode bypassPermissions [--resume <session-id>]
+       --settings <session-settings.json> --permission-mode bypassPermissions [--model <name>] [--resume <session-id>]
 ```
 
 - `--setting-sources user` and `--strict-mcp-config` make Claude ignore the target repo's own
@@ -225,6 +226,10 @@ claude -p --output-format stream-json --verbose --setting-sources user --strict-
 - `--settings` points at a file the host writes outside the clone. It carries the **guard**: the
   permission deny rules and the `PreToolUse` hook (below). In sandbox mode the same content
   becomes managed settings baked into the workbench image (slices 1b and 4).
+- `--model` is passed when `NIGHTSHIFT_MODEL` is set; without it the CLI uses its own default, which
+  depends on the account and the CLI version. In a workbench it comes from the profile's `model` in
+  `nightshift.yml`. `run-local` does not read that file, so set the variable yourself there. The value must
+  look like a model name or alias, so it cannot be read as another option.
 - A rehearsal-feedback round resumes the same session with `--resume <session-id>` (the id comes
   from the first call's output). The feedback prompt restates the task title, so it also works as
   a fresh call if there is no session id.
@@ -864,7 +869,8 @@ The steps:
 3. Create and start the workbench, with the input volume read-only at `/etc/nightshift` and the output
    volume at `/out`. The environment is `NIGHTSHIFT_MODE=sandbox`, `NIGHTSHIFT_INPUT`,
    `NIGHTSHIFT_OUTPUT`, `NIGHTSHIFT_WORKDIR`, `HOME`, `NIGHTSHIFT_TIME_LIMIT_MS` (the profile
-   timeout, so the agent host can save its work before step 4's kill), and that workbench's resolved
+   timeout, so the agent host can save its work before step 4's kill), `NIGHTSHIFT_MODEL` when the
+   profile names a `model`, and that workbench's resolved
    credentials, nothing else. The Dispatcher's own environment (the read token, the gate key) is never passed on.
 4. Wait up to the profile timeout (then kill: `TimedOut`), or until cancelled; read the exit code and
    whether it was OOM-killed.
@@ -1169,7 +1175,7 @@ agent did, not what would have been merged.
 | `changed_files`, `touched_held_out`, `touched_contract` | From the bundle's diff against the base |
 | `agent` | Status, reason (the agent's own words, shortened), claimed commits, `rate_limited` and when it resets, whether a bundle came back, whether the phase timed out, duration |
 | `judge_status`, `judge_problem`, `judge_duration_ms` | `complete`; or `error`, `invalid` (did not parse), `missing`, `timed_out`: the run is then not solved |
-| `versions` | CLI version (read from the Dockerfile in sandbox mode, `fake` for the fake agent, unknown in host mode), the image reference, and the prompt hash (SHA-256 of the first prompt, from the agent host's own code with the shift id fixed, so a prompt change shows up) |
+| `versions` | CLI version (read from the Dockerfile in sandbox mode, `fake` for the fake agent, unknown in host mode), the model the agent said it ran (both modes ask for the `claude` workbench's `model`), the image reference, and the prompt hash (SHA-256 of the first prompt, from the agent host's own code with the shift id fixed, so a prompt change shows up) |
 
 Results go to `evals/results/<case>/<yyyyMMdd-HHmmss>/` (gitignored): `report.json`, `report.md`,
 `transcript.jsonl`, the judge's own `judge.json`, and also `agent-result.json` (the claims) and

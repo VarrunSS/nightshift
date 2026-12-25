@@ -91,14 +91,15 @@ npx task run-local -- --repo ../some-repo --issue ./issue.md
 ```
 
 Options: `--number <n>` (the issue number to record, default 0), `--base <ref>` (default: the
-repo's current `HEAD`; uncommitted changes are not included) and `--out <dir>`.
+repo's current `HEAD`; uncommitted changes are not included) and `--out <dir>`. Set `NIGHTSHIFT_MODEL`
+to choose the model (a full name, or an alias like `opus`); without it `claude` uses your default.
 
 The agent works in a temporary clone on a branch `nightshift/<shift-id>`. Your repo is not
 touched. The output lands in `docs/scratch/shifts/<shift-id>/` (gitignored):
 
 | File | What |
 |---|---|
-| `result.json` | Always written: status (`changes`, `no_changes` or `failed`), reason, commits, the agent's summary, rehearsal attempts, rate-limit info |
+| `result.json` | Always written: status (`changes`, `no_changes` or `failed`), reason, commits, the agent's summary, rehearsal attempts, rate-limit info, the model |
 | `transcript.jsonl` | The agent's output, with credentials redacted |
 | `changes.patch` | `git format-patch` of the agent's commits (only if there are commits) |
 | `shift.bundle` | A git bundle with the one branch (only if there are commits) |

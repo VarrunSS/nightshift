@@ -80,6 +80,9 @@ workbenches:
     # refuses to start if the variables it sees do not match (for example ANTHROPIC_API_KEY set
     # in this mode), so a shift cannot silently bill a different account.
     auth: subscription
+    # The model the agent runs: a full name, or an alias like `opus` (the newest one the CLI in the image
+    # knows, so it can change with the image). Left out, the CLI picks its own default.
+    model: claude-sonnet-5-5
     # Names of the credentials passed in, never values. Anything not listed is not passed.
     credentials: [CLAUDE_CODE_OAUTH_TOKEN]
     # Placeholder. The image is built in slice 4; pin it by digest then, not by tag, so a

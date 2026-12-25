@@ -16,6 +16,7 @@ const argv = process.argv.slice(2);
 const stdin = readFileSync(0, "utf8");
 const mode = process.env.FAKE_MODE ?? "edit";
 const settingsIndex = argv.indexOf("--settings");
+const modelIndex = argv.indexOf("--model");
 const settingsFile = settingsIndex >= 0 ? argv[settingsIndex + 1] : undefined;
 
 if (process.env.FAKE_RECORD) {
@@ -45,7 +46,7 @@ const commitFile = (name, content, message) => {
   git("commit", "-q", "-m", message);
 };
 
-emit({ type: "system", subtype: "init", session_id: "fake-session", cwd: process.cwd() });
+emit({ type: "system", subtype: "init", session_id: "fake-session", cwd: process.cwd(), model: modelIndex >= 0 ? argv[modelIndex + 1] : "fake-default" });
 if (process.env.FAKE_ECHO_PROMPT === "1") {
   emit({ type: "assistant", message: { content: [{ type: "text", text: `prompt says ${stdin}` }] } });
 }
